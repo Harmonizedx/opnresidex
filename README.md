@@ -313,13 +313,15 @@ worked example and a go-live checklist, in [`docs/INTEGRATION.md`](docs/INTEGRAT
 
 ```mermaid
 flowchart TD
-  C[Resident] --> R[Residency Service]
+  C[Resident] -->|enrols through| OP[Registrar  authenticated operator]
+  OP -->|POST /residency/issue| R[Residency Service]
   R -->|resolve jurisdiction config| CFG[(Country YAML)]
   R -->|verify| F[Foundational Source Layer]
   F --> A1[REST/JSON adapter]
   F --> A2[XML/SOAP adapter]
   F --> A3[Imported dataset  CSV/JSON/YAML]
-  F --> A4[NIN / Aadhaar adapters]
+  F --> A4[NIN / Aadhaar / MOSIP IDA adapters]
+  F --> A5[OIDC / eSignet adapter]
   F -->|calls or reads| EXT[(National ID API / register extract)]
   R -->|issue VC-JWT| VC[Credential Issuer  Ed25519]
   VC --> WALLET[Holder wallet / QR / paper]
@@ -329,7 +331,7 @@ flowchart TD
   IDP --> H[Health]
   IDP --> T[Tax]
   IDP --> P[Permits]
-  IDP --> E[Education / other MDAs]
+  IDP --> E[Subsidy / other MDAs]
   WALLET -. USSD/SMS .-> LOWNET[Feature phones / low connectivity]
 ```
 
