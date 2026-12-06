@@ -240,6 +240,11 @@ jobs:
       - name: Self-enrolment (no applicant-supplied evidence, no oracle, start-up refusals)
         run: npm run smoke:self-enrolment
 
+      # Generated inputs, not chosen ones: the XML and CSV readers, resident IDs in every
+      # configurable format, and the QR payload. A failure prints a seed that replays it.
+      - name: Property-based tests (parsers and identifiers, generated inputs)
+        run: npm run smoke:properties
+
       # The four suites below existed and passed, but ran only under `npm test` -- no CI step
       # referenced them, so nothing gated them on a pull request. That is 136 assertions of
       # coverage the build was not enforcing, on the two areas least able to afford it:
