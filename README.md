@@ -43,6 +43,50 @@ through standards-based OpenID Connect. No jurisdiction's rules are hard-coded i
 see [The rules a jurisdiction sets](#the-rules-a-jurisdiction-sets) for exactly which rules
 are config and which are invariants nobody can override.
 
+## Why not just use the national ID?
+
+Because it answers a different question. A national ID establishes **who a person is**. A
+residency record establishes **which jurisdiction they belong to today**, and that is the question
+a state health scheme, a tax authority or a school placement actually decides on. OpnResidex does
+not replace the national ID or compete with it: verification against it is the first step, and the
+residency credential sits on top of the identity it establishes.
+
+| | National ID | Residency credential |
+|---|---|---|
+| **Question answered** | Is this a real, unique person? | Does this jurisdiction hold a residency record for that person? |
+| **Who issues and corrects it** | The national authority | The state, province or county, under its own law |
+| **How many a person has** | One | One per jurisdiction they have a relationship with |
+| **Where they live** | At most, a locality captured when they enrolled | Assessed against evidence, with its strength and age stated |
+| **What a service receives** | The identifier itself | A signed credential and a login; never the national ID number |
+
+The differences, and where each one is enforced:
+
+- **Identity is not residency.** A foundational match proves the identity record is genuine. It
+  says nothing about whether the person lives in the jurisdiction now, so residence is evidenced
+  separately and graded RAL0 to RAL3 (`src/core/proofing/residence.ts`).
+- **A national record's address is a snapshot.** It is taken at enrolment and nothing obliges it
+  to follow the person when they move. So the residence locality a foundational source returns is
+  used as evidence only where a deployment opts in, and is capped at RAL1 by default. A
+  jurisdiction can also set `recencyDays` so that old or undated evidence cannot reach the higher
+  levels.
+- **Identity is singular, residency is plural.** One person can hold a family home in one state,
+  employment in another and study in a third: one national ID, three relationships, each held by
+  the jurisdiction it is with and verifiable by the others through the federation trust list.
+- **The state has no authority over the national record.** It cannot correct it, extend it or
+  attach its own eligibility rules to it. A residency record is the state's own: its data, its
+  keys, and its residence rule (`minimumDurationDays`) taken from its own law.
+- **The national number stays where it belongs.** It never leaves the foundational adapter and is
+  never stored, only an HMAC-tokenized `subjectRef`. Sector services get one login and a
+  pairwise identifier, so the national ID does not become a key that links a person across every
+  service they use.
+- **A decision someone can contest.** A refused application is recorded with its reason and a
+  reference the applicant appeals with, and a suspended or revoked credential carries its reason,
+  authority and appeal path. The appeal route itself is the jurisdiction's to configure and run.
+
+What the credential does not do is listed with the same care under
+[Honest caveats](#honest-caveats-this-is-a-foundation-not-a-finished-national-system): it does not
+prove identity on its own, and it does not prove ownership or occupancy of an address.
+
 ## Where to start
 
 | If you are… | Go to |
