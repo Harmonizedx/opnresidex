@@ -3,7 +3,7 @@
 - Status: Proposed — a decision for the maintainers; no code implements it. The code today does
   what section "What the code does today" says
 - Date: 2026-11-30
-- Relates to: [0004](0004-one-deployment-one-jurisdiction.md), [0005](0005-enrolment-capture-layer.md), [0010](0010-authentication-refs-are-not-residency-identities.md), [0013](0013-rate-limiting-identifies-the-caller.md), [0016](0016-applicants-without-a-foundational-identifier.md)
+- Relates to: [0004](0004-one-deployment-one-jurisdiction.md), [0005](0005-enrolment-capture-layer.md), [0008](0008-assurance-registry-maps-existing-vocabularies.md), [0010](0010-authentication-refs-are-not-residency-identities.md), [0011](0011-residency-anchor-is-a-jurisdiction-choice.md), [0013](0013-rate-limiting-identifies-the-caller.md), [0016](0016-applicants-without-a-foundational-identifier.md)
 
 ## Context
 
@@ -84,6 +84,12 @@ More of the groundwork exists than the operator guard suggests.
   yields a binding, and ADR-0010 is explicit that it does not yield the identity: its subject
   is pairwise and cannot be tied to a national identifier. At a desk the operator ties the
   person who signed in to the identifier being enrolled.
+- **Matching a location is a name with nothing behind it.** `geospatial_match` is one of the
+  residence methods, with a default ceiling of `RAL2`, the same as an officer's attestation.
+  Nothing in the code performs one. It can only arrive as evidence an operator supplies.
+  `src/core/proofing/address.ts` is explicit that the core does not parse, geocode or
+  canonicalise an address, and compares address lines through a deliberately naive
+  normalisation.
 - **A biometric match is already a port to an outside authority.**
   `src/core/proofing/biometric.ts` asks an authoritative matcher for a verdict and holds no
   template. It serves sign-in step-up for people already on the register: a capture is keyed
@@ -120,9 +126,17 @@ population registers use, and the only one that lets a resident submit a documen
 somebody to assess. It needs the ORCS §6.2 pre-active states, a queue, and a reviewer
 workflow — none of which exist.
 
+**E. Verify the address in place of authenticating the owner.** Considered because a
+one-time code depends on the identity source offering one, and addressing services exist
+where it does not. Rejected as a substitute: where a person is says nothing about who they
+are. An applicant standing at their own door can type anybody's identifier, and the register
+would record that person as living there. Adopted instead as residence evidence, in section 9.
+
 ## Proposed decision
 
-**Adopt C, off by default. Record D as the follow-on that depends on ORCS §6.2.**
+**Adopt C, off by default. D is adopted separately, as
+[ADR-0021](0021-a-resident-applies-an-officer-decides.md), and is built first: section 10
+says why.**
 
 ### 1. Every part of it is the jurisdiction's policy; every default is off
 
@@ -132,6 +146,10 @@ enrolment:
     enabled: false                 # default: no self-service route exists
     faceMatch: none                # none | required   (section 3)
     entryPoints: []                # relying parties that may hand a resident in (section 8)
+    addressVerification:           # section 9
+      provider: NONE               # NONE | GENERIC_HTTP
+      accepts: []                  # address_register_match, geospatial_match
+      locationCeiling: RAL1        # what a location capture may reach on this channel
     attemptsPerIdentifierPerDay: 3
 
 oidc:
@@ -141,8 +159,8 @@ oidc:
 ```
 
 Whether residents may enrol themselves, whether a face match is demanded of them, which
-services may send people into the channel and what each service requires of a resident are
-four separate declarations. None is implied by another, and none is decided by a service or by
+services may send people into the channel, what each service requires of a resident and
+whether an address authority may be asked about them are five separate declarations. None is implied by another, and none is decided by a service or by
 this software. A deployment that declares nothing is exactly the deployment that ships today.
 `POST /residency/issue` keeps its guard and its request shape. Nothing about the desk path
 changes.
@@ -150,8 +168,8 @@ changes.
 ### 2. The channel contributes claims, never evidence
 
 The self-service request carries what only the applicant can say: the identifier, the unit
-they claim, when they say residence began, whether they intend to reside, a holder key and a
-contact number. It has **no** `binding`, `residenceEvidence`, `proofOfResidence` or
+they claim, the address they claim where the jurisdiction asks for one, when they say
+residence began, whether they intend to reside, a holder key and a contact number. It has **no** `binding`, `residenceEvidence`, `proofOfResidence` or
 `decidedBy` field. That is a property of the type, so "can an applicant assert their own
 binding?" is answered by the compiler rather than by review.
 
@@ -161,7 +179,11 @@ What counts toward the decision is only what the server obtained itself:
   identifier being enrolled and the source confirmed. Where the jurisdiction demands it, also
   the verdict of the authoritative biometric matcher.
 - **Residence** from the identity source's own record, as `register_declared_residence`, under
-  the ceiling and recency rules the jurisdiction already set.
+  the ceiling and recency rules the jurisdiction already set; and, where the jurisdiction
+  declares one, from an address authority this deployment asked itself (section 9).
+
+A live face capture and a location capture are neither claims nor evidence. They are samples:
+passed to an authority, discarded, and worth nothing until the authority returns a verdict.
 
 ### 3. Ownership and identity come from one act at the source, which this deployment tracks
 
@@ -236,6 +258,7 @@ existing policy. Three outcomes follow:
 | --- | --- |
 | Not required | Issued, residence recorded as `self_declared` (`RAL0`), as a desk enrolment with no evidence is today |
 | Required, satisfiable by the source's record (`RAL1`, unit matches) | Issued at the level achieved |
+| Required, satisfiable by an address authority's verdict (section 9) | Issued at the level achieved |
 | Required at a level only attended evidence reaches | Refused with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a refusal reference, and a referral to a desk |
 
 The credential already states the residence level and method, so a relying party can tell a
@@ -257,7 +280,10 @@ can only be established by an attestation.
   `offline` flag from an anonymous caller is ignored;
 - with `faceMatch: required`, a biometric authority is configured and it is not the
   development matcher;
-- every `entryPoints` entry names a declared relying party.
+- every `entryPoints` entry names a declared relying party;
+- with `addressVerification.accepts` non-empty, an address authority is configured, it is
+  not a development one, and every method listed is also in
+  `residency.residence.acceptedMethods`.
 
 ### 6. An anonymous route is defended as one
 
@@ -329,12 +355,132 @@ Two things have to be added for that declaration to mean anything:
 A service presented with a credential directly needs neither: the credential already states
 the level and the method, and the service applies its own rule.
 
+### 9. An address authority may establish residence; it never establishes identity
+
+The channel as far as section 8 leaves one of the desk's jobs half done. Ownership moves to
+the identity source. Residence rests on whatever locality that source happens to hold, which
+is usually self-declared to it, undated and coarse, and is capped at `RAL1` for those
+reasons. A jurisdiction whose policy asks for more gets a referral. An address authority is
+the way a self-enrolling resident can reach the level an officer's attestation reaches,
+without the officer.
+
+**It answers where, never who.** Section 3 is unchanged and is not optional when this is
+enabled. An address verdict is requested only after ownership is proved, for the person the
+source just authenticated. A verdict with no proven owner is not evidence of anything.
+
+**It is a port to an outside authority, like the biometric matcher.** This deployment sends
+the question and reads an attestation. It does not geocode, resolve a plus code, hold a
+gazetteer or decide whether two address strings are the same place: `address.ts` declines
+those problems on purpose, and a self-service route is the worst place to start pretending
+to have solved them.
+
+**What the authority attests decides what the evidence is worth.** Two kinds, deliberately
+unequal:
+
+| Verdict | Recorded as | Ceiling on this channel |
+| --- | --- | --- |
+| The authority holds a link between this person and this address or unit: an address register, a utility or tenancy account in their name, a digital address registered to them, a code posted to the address and returned | `address_register_match` | The jurisdiction's `methodCeiling`, default `RAL2` |
+| A location capture falls inside the claimed unit's boundary | `geospatial_match` | The jurisdiction's `locationCeiling`, default `RAL1` |
+
+**What a location is worth here is the jurisdiction's to set, and it starts low.**
+`locationCeiling` is a declaration of its own. It defaults to `RAL1`, below the method's
+general default, and it does not inherit `methodCeiling`: a ceiling a jurisdiction set with
+its desk in mind does not silently become the ceiling for a route nobody attends. It may be
+raised as far as that jurisdiction's `methodCeiling` for `geospatial_match` and no further,
+so the self-service route never counts a location for more than the desk does.
+
+The default is low for two reasons that only apply when nobody is present. A location
+reported by the applicant's own device can be falsified. And a true location says where a
+person was at one moment, which is not where they live: the code already says so when it
+refuses a geospatial fix for anybody without an ordinary dwelling. At a desk an operator who
+supplies a geospatial match has taken the capture or stood behind it. Here nobody has.
+
+A jurisdiction may have grounds to raise it: an authority that takes the location from the
+network and not from the handset, or one that requires repeated captures over time. That
+judgement is the jurisdiction's, it is made in configuration where it can be read, and the
+level and method on every credential show a relying party what it rested on.
+
+`address_register_match` is a new residence method. It is added to the closed vocabulary and
+mapped in the Assurance Registry (ADR-0008) rather than filed under an existing name. It is
+not `authority_attestation`: that method means a person vouched, it requires an attester
+type, and it makes a decision `attended`. A database answering a query is none of those, and
+recording it as one would describe an automated decision as a human one.
+
+**The person asked about is the person authenticated.** The authority is asked about the
+identity the source returned, not about anything the applicant typed. Where the authority
+cannot be asked about a person, only about a place, its answer is a `geospatial_match` at
+best.
+
+**The rest of the residence policy applies as written.**
+
+- The verdict must reconcile to the claimed unit, and under `anchor: address` to the claimed
+  address, exactly as any evidence must (ADR-0011).
+- It carries the authority's own date. An undated verdict is stale under the recency rule.
+- It states when residence began only where the authority says so. A minimum-duration rule
+  otherwise falls back to the declaration, as it does today.
+- It serves an ordinary dwelling only. A reference address or no fixed abode still needs an
+  attestation, and still goes to a desk.
+
+**A failed or unavailable check is not a refusal.** The evidence does not count, and the
+policy decides on what remains. Where that is not enough, the applicant is referred to a desk
+with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, as in section 4.
+
+**A home location is not kept.** The capture is transient. The record keeps the method, the
+unit, the authority, its reference and its date. Coordinates appear in no store, log, audit
+entry or credential. Under address anchoring the claimed address is stored as it is today,
+and nothing more precise than what the applicant claimed.
+
+**The decision stays automated.** Neither method involves a person, so the human-review
+safeguard of section 5 is owed on every decision that relies on them.
+
+### 10. What is built first, and what Nigeria can use
+
+This record describes a channel in which nobody is present. Whether a jurisdiction can use
+it depends on one thing it does not control: whether its identity source can authenticate
+the owner of an identifier remotely. The order of work follows from who can use what.
+
+**Nigeria's remote route is NINAuth, and it is not built.** NIMC offers no service a relying
+party can call to send a code to the holder of a NIN. Its holder-facing channel is NINAuth:
+a consent application in which the holder approves each request, offering sign-in over
+OAuth 2.0 and OpenID Connect, reached through registered verification partners. That is the
+same mechanism as section 3's sign-in at the source, so it needs no new kind of route. It
+does need three things this project does not have: partner access, the technical
+documentation that comes with it, and confirmation that the sign-in releases the NIN or a
+stable identifier for the person, without which ADR-0010 forbids treating it as the register.
+Until those exist, no adapter for it is written, and no configuration key names it. The
+virtual NIN is not a route: this record treats it as withdrawn in favour of NINAuth.
+
+**NINAuth needs a smartphone.** A resident with a feature phone cannot use it, and a
+channel that only the better-equipped can reach is not the one to build first for a register
+whose purpose is service delivery.
+
+**So the order is:**
+
+1. The channel of sections 1 to 7, for a source that authenticates the owner today: MOSIP ID
+   Authentication, or an OpenID Provider that releases the identifier. Off by default.
+2. ADR-0021: a resident applies, an officer decides. It needs nothing from the identity
+   source beyond the lookup every profile already has, it serves a resident with any phone
+   or none, and it issues at the level the jurisdiction's policy asks for. This is what the
+   shipped Nigeria profile enables.
+3. NINAuth, as a foundational adapter under section 3, when a deployment holds partner
+   access and its documentation. Ownership then comes from NIMC; residence still comes from
+   an officer through ADR-0021, or from the source's own record at the level that reaches.
+4. The face match of section 3, the service entry points and minimums of section 8, and the
+   address authority of section 9, each when a jurisdiction has an authority to connect and
+   its documentation to build against.
+
+Every one of these is a declaration a jurisdiction makes, and none is implied by another.
+What a jurisdiction may declare is limited to what has been built and verified against the
+authority it names: a key that validates and does nothing is worse than an unsupported
+feature, because it looks supported (ADR-0005).
+
 ## Why
 
 **The registrar's three jobs are each replaced or declined, not skipped.** Ownership moves to
 the identity source, which is the stronger check by the project's own ranking. Residence is
-held to the policy the jurisdiction already wrote, and where that policy needs a person, the
-channel says so and sends the applicant to one. Accountability moves from a named operator to
+held to the policy the jurisdiction already wrote, on evidence from the identity source and,
+where one is declared, an address authority. Where that policy needs a person, the channel
+says so and sends the applicant to one. Accountability moves from a named operator to
 a named policy version plus an enforced right to human review.
 
 **A separate request type is the only version of this that stays safe.** Option B's safety
@@ -357,12 +503,17 @@ control on ownership: a compromised registered phone enrols its holder's identit
 
 **Limits that should be stated wherever the channel is described.**
 
-- The shipped Nigeria profile cannot enable it. A NIN match is a lookup, so the adapter is
-  not eligible, and that profile requires `RAL2`, which needs a ward attestation. A Nigerian
-  state gains this channel only when its identity source offers an owner-authenticating flow
-  bound to the NIN and an adapter implements it. Until then, option D is the form of online
-  enrolment open to it.
+- The shipped Nigeria profile cannot enable this channel. A NIN match is a lookup, so the
+  adapter is not eligible, and that profile requires `RAL2`, which needs a ward attestation.
+  A Nigerian state gains it only through NINAuth, which is not built (section 10). What it
+  can enable is ADR-0021.
 
+- An address authority helps only where one exists that can be asked about a person. Much
+  housing has no formal address, and a jurisdiction without such an authority gains a
+  location check, worth `RAL1` unless it chooses to count it for more. It does not change the limit above: a Nigerian
+  state is stopped at ownership, before residence is asked about at all.
+- An address authority is a second organisation that learns a person is applying. A
+  jurisdiction enabling it needs a legal basis for that disclosure.
 - A self-enrolled resident cannot raise their residence level later. A repeat enrolment
   returns the existing record, and no route adds evidence to one. Until that exists, a
   jurisdiction requiring attended evidence gains a referral from this channel and nothing
@@ -372,7 +523,7 @@ control on ownership: a compromised registered phone enrols its holder's identit
 - A face match excludes people without a camera phone and fails more often for some people
   than others. A jurisdiction that requires it is choosing to send those applicants to a desk.
 - Applicants without a foundational identifier are not served by it (ADR-0016).
-- A resident cannot submit a document for assessment. That is option D.
+- A resident cannot submit a document for assessment on this channel. That is ADR-0021.
 
 ## How this would be verified
 
@@ -397,6 +548,21 @@ control on ownership: a compromised registered phone enrols its holder's identit
   applicant and the channel.
 - `POST /residency/issue` without an operator credential is still refused with the channel
   enabled.
+- With an address authority configured: a verdict is never requested before ownership is
+  proved; a verdict about a different person, unit or address does not count; an undated one
+  is treated as stale; an authority error issues or refuses on the remaining evidence and
+  never counts as a match.
+- With `locationCeiling` undeclared, a `geospatial_match` on this channel yields at most
+  `RAL1` under a policy whose `methodCeiling` sets it higher, and still reaches its
+  configured ceiling on the operator route. Declared at `RAL2`, it yields `RAL2` here.
+- A `locationCeiling` above the policy's `methodCeiling` for `geospatial_match` fails
+  configuration load.
+- A decision resting on `address_register_match` is recorded as automated, and the method
+  resolves to a governed Assurance Registry record.
+- After an enrolment that used a location capture, no coordinate is present in any store,
+  log, audit entry or issued credential.
+- A configuration listing a method under `addressVerification.accepts` that the residence
+  policy does not accept fails to load.
 - With `faceMatch: required`: a redeemed challenge with no match is refused; a match with no
   redeemed challenge is refused; a matcher verdict that does not attest liveness is treated as
   a non-match; a matcher error refuses and never issues; the capture appears in no store, log
