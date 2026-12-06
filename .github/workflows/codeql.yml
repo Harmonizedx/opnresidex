@@ -19,6 +19,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The token starts with read access to the code and nothing else. A job that needs more
+# says so itself, so a step added later cannot inherit a permission nobody chose to give it.
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze JavaScript/TypeScript
@@ -29,10 +34,10 @@ jobs:
       security-events: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: javascript-typescript
           # security-and-quality is broader than the default security-extended, and this is a
@@ -40,6 +45,6 @@ jobs:
           queries: security-and-quality
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:javascript-typescript

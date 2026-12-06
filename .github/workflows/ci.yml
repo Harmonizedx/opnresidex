@@ -18,6 +18,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The token starts with read access to the code and nothing else. A job that needs more
+# says so itself, so a step added later cannot inherit a permission nobody chose to give it.
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Typecheck, conformance, and end-to-end checks
@@ -26,9 +31,9 @@ jobs:
     # `cancelled`, which reads like a fluke rather than the failure it is.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -325,9 +330,9 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/openres_e2e
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -362,9 +367,9 @@ jobs:
     # ORCS §13 also lists data portability and vendor exit, and an SBOM is part of being
     # auditable from the outside.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -378,7 +383,7 @@ jobs:
         run: npm sbom --sbom-format cyclonedx --sbom-type application > sbom.cyclonedx.json
 
       - name: Publish SBOM as a build artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-cyclonedx
           path: sbom.cyclonedx.json
@@ -417,7 +422,7 @@ jobs:
     # `cancelled`, which reads like a fluke rather than the failure it is.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # The runtime image must carry contexts/, or JSON-LD issuance fails at RUN time with
       # a missing-context error rather than at build time. Building it here keeps that
       # from regressing.
@@ -447,7 +452,7 @@ jobs:
       # an ignore file claiming glibc is unreachable in a process that links it.
       - name: Scan the image for vulnerabilities
         id: grype
-        uses: anchore/scan-action@v7
+        uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
         with:
           image: open-residency:ci
           fail-build: true
@@ -457,7 +462,7 @@ jobs:
 
       - name: Publish the scan findings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: image-vulnerability-scan
           path: ${{ steps.grype.outputs.sarif }}
@@ -488,9 +493,9 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/openres_store_e2e
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm

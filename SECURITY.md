@@ -90,7 +90,9 @@ cosign verify-blob sbom.cyclonedx.json \
 
 Build provenance is attested separately and can be checked with
 `gh attestation verify <file> --repo Harmonizedx/<name>`. A signature says *who*;
-provenance says *how*.
+provenance says *how*. Releases after v0.3.0 also attach the provenance bundle as
+`provenance.intoto.jsonl`, so it can be checked from the downloaded files alone:
+`gh attestation verify <file> --bundle provenance.intoto.jsonl --repo Harmonizedx/opnresidex`.
 
 **The container image is published and signed by digest.** Every tagged release pushes
 `ghcr.io/harmonizedx/<name>:vX.Y.Z` — version tags only, never `latest` — signed with
@@ -123,3 +125,4 @@ can explain is one nobody dares delete.
 | --- | --- | --- |
 | `deepmerge-ts: ^8.0.1` | [GHSA-ggr8-5vv4-36mx](https://github.com/advisories/GHSA-ggr8-5vv4-36mx) (high, stack exhaustion). `@prisma/config` pins `deepmerge-ts` to exactly `7.1.5`, and 7.9.1 was the latest Prisma when this landed, so there was no release to upgrade to. `npm audit fix --force` proposed `prisma@6.12.0` — a major downgrade. Reached only through the Prisma **CLI** config loader (`migrate`/`generate`/`validate`), never by the running app. | `@prisma/config` depends on `deepmerge-ts@>=8`. Check on a Prisma minor bump; drop the entry and confirm `npm audit --omit=dev` stays clean. |
 | `mysql2: ^3.24.4` | [GHSA-3f6p-5ww8-9rcr](https://github.com/advisories/GHSA-3f6p-5ww8-9rcr) (high, auth-plugin downgrade to `mysql_clear_password` leaking credentials; `< 3.22.0`) and [GHSA-rgwj-5xj2-c3m3](https://github.com/advisories/GHSA-rgwj-5xj2-c3m3) (moderate, decompression-bomb DoS; `<= 3.23.0`). The Prisma **CLI** pins `mysql2@3.15.3` exactly, in every 7.x through 7.10.0; 8.x is a release candidate. `npm audit fix --force` proposed `prisma@6.19.3` — a major downgrade. `mysql2` is the MySQL driver the CLI bundles for its own dev features; this deployment is PostgreSQL through `@prisma/adapter-pg`, and nothing here opens a MySQL connection. The override is exercised by the store and SSO e2e suites, which run `prisma generate` and `migrate deploy` from the overridden tree. | `prisma` depends on `mysql2 >= 3.24`. Check on a Prisma minor bump; drop the entry and confirm `npm audit --omit=dev` stays clean. |
+| `@nestjs/cli` → `minimatch: ^11.0.10` | [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w) (low, a crafted pattern key skews the shared matcher cache; `11.0.6` to `11.0.9`). `@nestjs/cli` pins `minimatch` to exactly `11.0.9` in 12.0.14 and 12.0.15, the latest when this landed, so there was no CLI release to upgrade to; `npm audit fix --force` proposed going back to 12.0.13. Development-only: the CLI builds and serves the project and is not in the runtime image. The override is scoped to the CLI so it cannot move another package's `minimatch`. `nest build` runs from the overridden tree in CI. | `@nestjs/cli` depends on `minimatch >= 11.0.10`. Check on a CLI bump; drop the entry and confirm `npm audit` stays clean. |
