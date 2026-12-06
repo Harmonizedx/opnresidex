@@ -43,7 +43,8 @@ attaches to the GitHub release:
 - **Sigstore/cosign signatures**, keyless. There is no private key to store, rotate or leak: the
   signature binds to the workflow's OIDC identity, so a verifier checks *"produced by this
   repository's release workflow"* rather than *"signed by whoever held a secret"*.
-- **Build provenance attestations.**
+- **Build provenance attestations**, stored by GitHub and also attached to the release as
+  `provenance.intoto.jsonl`.
 - **The container image**, `ghcr.io/harmonizedx/opnresidex:vX.Y.Z`, built from the tag,
   scanned before it is pushed, signed by digest with the same keyless identity, with build
   provenance and an SBOM attested in the registry. The release notes name the digest. Version

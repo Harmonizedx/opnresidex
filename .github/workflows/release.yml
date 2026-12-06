@@ -32,21 +32,25 @@ on:
         description: Tag or ref to package
         required: false
 
+# Read-only by default. Each job below asks for exactly what it writes: a step added to one
+# job cannot use a permission that was granted for another.
 permissions:
-  contents: write # attach assets to the release
-  id-token: write # OIDC identity for keyless signing and provenance
-  attestations: write
+  contents: read
 
 jobs:
   release:
     name: SBOM, signatures, and provenance
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and attach its assets
+      id-token: write # OIDC identity for keyless signing and provenance
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -110,7 +114,7 @@ jobs:
       - name: Checksums
         run: sha256sum sbom.cyclonedx.json ACCEPTANCE-CRITERIA.txt "$ARCHIVE" > SHA256SUMS
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       # sign-blob for the files; the image is signed by digest in the `image` job below,
       # because cosign signs images IN a registry and this job has nothing in one yet.
@@ -125,12 +129,26 @@ jobs:
 
       # Provenance is the machine-checkable half: it records which workflow, at which commit,
       # produced these bytes. A signature says who; provenance says how.
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        id: provenance
         with:
           subject-path: |
             sbom.cyclonedx.json
             ACCEPTANCE-CRITERIA.txt
             ${{ env.ARCHIVE }}
+
+      # The attestation above is stored by GitHub, where `gh attestation verify` finds it.
+      # The same bundle is also attached to the release as a file, so the provenance travels
+      # with the assets it describes and can be checked by someone holding only the download:
+      #   gh attestation verify <asset> --bundle provenance.intoto.jsonl --repo <owner>/<repo>
+      # One line per bundle, which is what the .jsonl name promises.
+      - name: Keep the provenance bundle as a release asset
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          jq -c . "$BUNDLE" > provenance.intoto.jsonl
+          test -s provenance.intoto.jsonl
 
       # Pushing a tag creates a TAG. It does not create a RELEASE -- they are separate objects,
       # and `gh release upload` fails outright when the release does not exist. So the
@@ -165,6 +183,7 @@ jobs:
             ACCEPTANCE-CRITERIA.txt ACCEPTANCE-CRITERIA.txt.sig ACCEPTANCE-CRITERIA.txt.pem \
             "$ARCHIVE" "${ARCHIVE}.sig" "${ARCHIVE}.pem" \
             SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem \
+            provenance.intoto.jsonl \
             --clobber
 
           # The verbatim suite output goes into the notes, once. Idempotent so a re-run of the
@@ -181,7 +200,7 @@ jobs:
           fi
 
       # Kept when the run was manual, so a dry run is inspectable without a tag existing.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts
           path: |
@@ -189,6 +208,7 @@ jobs:
             ACCEPTANCE-CRITERIA.txt*
             SHA256SUMS*
             *.tar.gz*
+            provenance.intoto.jsonl
           if-no-files-found: error
 
   image:
@@ -207,19 +227,19 @@ jobs:
       # rename of the repository cannot leave this publishing to a name that no longer exists.
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
 
       - name: Lowercase the image name
         run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       # Tags are the release version and nothing else. `latest=false` is load-bearing: the
       # metadata action adds a `latest` tag on every tag push unless told not to.
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.IMAGE }}
           flavor: latest=false
@@ -230,7 +250,7 @@ jobs:
       # the design -- so an advisory published between the merge and the tag is caught here
       # rather than shipped. The second build step below reuses this one's layers.
       - name: Build the image for scanning
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
@@ -240,7 +260,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan the image for vulnerabilities
-        uses: anchore/scan-action@v7
+        uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
         with:
           image: ${{ env.IMAGE }}:scan
           fail-build: true
@@ -249,7 +269,7 @@ jobs:
 
       - name: Log in to GHCR
         if: startsWith(github.ref, 'refs/tags/')
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -260,7 +280,7 @@ jobs:
       - name: Build and push
         id: push
         if: startsWith(github.ref, 'refs/tags/')
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
@@ -271,7 +291,7 @@ jobs:
           sbom: true
           cache-from: type=gha
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         if: startsWith(github.ref, 'refs/tags/')
 
       # By digest, not by tag. A tag can be moved; a digest is the bytes.
@@ -279,7 +299,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: cosign sign --yes "${IMAGE}@${{ steps.push.outputs.digest }}"
 
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         if: startsWith(github.ref, 'refs/tags/')
         with:
           subject-name: ${{ env.IMAGE }}
@@ -328,11 +348,11 @@ jobs:
       contents: write # append the npm version to the release notes
       id-token: write # the OIDC token npm exchanges for publish rights
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm

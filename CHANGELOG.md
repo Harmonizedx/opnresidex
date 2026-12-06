@@ -69,6 +69,19 @@ cancelled the sign-in"` in place of "Citizen aborted the flow"; the `error` code
 - A delivered one-time code is no longer logged with the masked phone number and the
   provider's message id. The log line says only that a code was handed to the provider.
 
+### Security
+
+**The build and release pipeline is tightened.** No behaviour of the software changes.
+
+- Every GitHub Action the workflows use is pinned to a commit hash, not a tag that can be
+  moved. Dependabot keeps the hashes current.
+- Workflow tokens start read-only. The three release jobs each ask for exactly what they
+  write; CI and the code scan write nothing.
+- A release attaches its provenance as `provenance.intoto.jsonl`, beside the signatures, so it
+  can be checked from the downloaded files alone. `SECURITY.md` has the command.
+- `minimatch` is held at 11.0.10 under `@nestjs/cli` for GHSA-3924-r96c-gp9w (low severity,
+  development only). `SECURITY.md` records the override and when to remove it.
+
 ### Added
 
 **Arrival notices between federated jurisdictions, under a declared exclusivity rule.** When a
