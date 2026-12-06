@@ -446,6 +446,10 @@ export class PrismaAuditStore implements AuditStore {
         metadata: (event.metadata ?? undefined) as any,
         prevHash: event.prevHash,
         hash: event.hash,
+        // Explicit, never left to the column default: the default is the LEGACY version,
+        // there for rows that predate the column, and an event written without this would
+        // be verified under a scheme it was not hashed with.
+        hashVersion: event.hashVersion ?? 1,
       },
     });
   }
@@ -501,6 +505,7 @@ export class PrismaAuditStore implements AuditStore {
     metadata: (r.metadata ?? undefined) as Record<string, unknown> | undefined,
     prevHash: r.prevHash,
     hash: r.hash,
+    hashVersion: r.hashVersion === 2 ? 2 : 1,
     redactedAt: r.redactedAt ? r.redactedAt.toISOString() : undefined,
   });
 }

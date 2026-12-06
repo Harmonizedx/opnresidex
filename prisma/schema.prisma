@@ -272,6 +272,11 @@ model AuditEvent {
   metadata    Json?
   prevHash    String
   hash        String
+  // Which serialisation `hash` was computed over (ADR-0020). 1 is the original scheme, which
+  // followed the metadata's key order and so did not survive a round trip through `jsonb`;
+  // 2 sorts the keys first. The default is 1 because that is what every row written before
+  // this column existed is. The application always writes it explicitly.
+  hashVersion Int       @default(1)
   // Set when this event's personal data was redacted under an erasure request. The row and
   // its hash stay: the hash still commits to the original content, so the redaction is
   // provable rather than a silent edit.

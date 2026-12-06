@@ -12,6 +12,20 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
+### Fixed
+
+**`GET /audit/verify` reported an untouched audit chain as broken on PostgreSQL (ADR-0020).**
+An event's hash followed the order its metadata keys were written in, and `jsonb` returns
+them in a different order, so the first event with two keys out of that order failed. No test
+verified the chain on a database. The links between events were always checked correctly;
+what could not be detected was an edit to one event's content.
+
+New events are hashed over metadata with sorted keys. Existing events are verified by
+searching their key orderings, and no stored hash is rewritten. The response gains `legacy`,
+`legacyUnverifiable` and `legacyUnverifiableSeqs`; an older event whose metadata has more
+orderings than the search tries is reported there and is not treated as verified. Adds the
+`AuditEvent.hashVersion` column (additive migration, default 1).
+
 ### Changed
 
 **The project is now OpnResidex, and the repository is `Harmonizedx/opnresidex`.** It was

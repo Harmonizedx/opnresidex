@@ -29,7 +29,9 @@ import {
   PrismaIdentityLinkStore,
   PrismaDeliveryStore,
   PrismaArrivalNoticeStore,
+  PrismaAuditStore,
 } from '../src/prisma/prisma.service';
+import { AuditLog, hashEvent } from '../src/core/audit/audit-log';
 import { ArrivalNotice } from '../src/core/residency/arrival-notice';
 import { IdentityLinkRegistry } from '../src/core/identity/identity-link';
 import { ResidentRecord } from '../src/core/residency/ports';
@@ -326,6 +328,70 @@ async function main() {
   await residency.save(credRec);
   const byCredential = await residency.findByCredentialId('urn:uuid:lookup-cred-1');
   check('a record is found by the credential it carries, which is all a notice names', byCredential?.residentId === 'KT-CRED-0001-C' && (await residency.findByCredentialId('urn:uuid:nobody')) === null);
+
+  console.log('\nThe audit chain verifies after a round trip through jsonb (ADR-0020):');
+  const auditStore = new PrismaAuditStore(prisma);
+  const audit = new AuditLog(auditStore);
+  await audit.record({ action: 'residency.issue', actor: 'operator:store', outcome: 'success' });
+  // Longest key first: jsonb returns these in the opposite order to the one written.
+  await audit.record({
+    action: 'residency.issue',
+    actor: 'operator:store',
+    target: 'KT-STORE-0001-A',
+    countryCode: 'NG',
+    outcome: 'failure',
+    metadata: { subnationalUnit: 'KT', bindingMethod: 'none', status: 'rejected', reason: 'X', nested: { zz: 1, a: [{ kk: 1, b: 2 }] } },
+  });
+  const stored = await auditStore.all();
+  check(
+    'PostgreSQL really does return the keys in another order',
+    JSON.stringify(Object.keys(stored[1].metadata ?? {})) !== JSON.stringify(['subnationalUnit', 'bindingMethod', 'status', 'reason', 'nested']),
+    JSON.stringify(Object.keys(stored[1].metadata ?? {})),
+  );
+  check('events are stored under the current hash version, not the column default', stored.every((e) => e.hashVersion === 2));
+  const verified = await audit.verifyChain();
+  check('and the chain verifies', verified.ok === true && verified.length === 2 && verified.legacy === 0, JSON.stringify(verified));
+
+  // A row as a deployment that predates the fix holds it: hashed over the written order,
+  // no version. Written through Prisma WITHOUT hashVersion, so the column default applies.
+  const head = stored[1];
+  const legacyBase = {
+    seq: 2,
+    id: 'store-e2e-legacy-event',
+    timestamp: '2026-08-01T00:00:00.000Z',
+    action: 'admin.read' as const,
+    actor: 'operator:legacy',
+    outcome: 'success' as const,
+    metadata: { status: 'ok', subnationalUnit: 'KT', reason: 'none' },
+    prevHash: head.hash,
+  };
+  await prisma.auditEvent.create({
+    data: {
+      seq: legacyBase.seq,
+      eventId: legacyBase.id,
+      timestamp: new Date(legacyBase.timestamp),
+      action: legacyBase.action,
+      actor: legacyBase.actor,
+      outcome: legacyBase.outcome,
+      metadata: legacyBase.metadata,
+      prevHash: legacyBase.prevHash,
+      hash: hashEvent(legacyBase),
+    },
+  });
+  const withLegacy = await auditStore.all();
+  check('a row written without a version reads back as version 1', withLegacy[2].hashVersion === 1);
+  check('  and no longer re-hashes in the order the database returns', hashEvent({ ...withLegacy[2] }) !== withLegacy[2].hash);
+  const legacyVerified = await audit.verifyChain();
+  check('a chain holding a pre-fix event verifies', legacyVerified.ok === true && legacyVerified.legacy === 1 && legacyVerified.legacyUnverifiable === 0, JSON.stringify(legacyVerified));
+  await audit.record({ action: 'admin.read', actor: 'operator:store', outcome: 'success', metadata: { zz: 1, a: 2 } });
+  check('  and a new event chains onto it', (await audit.verifyChain()).ok === true);
+  await prisma.auditEvent.update({ where: { seq: 2 }, data: { metadata: { status: 'ok', subnationalUnit: 'KT', reason: 'edited' } } });
+  const legacyTampered = await audit.verifyChain();
+  check('editing that pre-fix event in the database is detected', legacyTampered.ok === false && legacyTampered.brokenAtSeq === 2, JSON.stringify(legacyTampered));
+  await prisma.auditEvent.update({ where: { seq: 2 }, data: { metadata: legacyBase.metadata } });
+  await prisma.auditEvent.update({ where: { seq: 1 }, data: { metadata: { subnationalUnit: 'KT', bindingMethod: 'none', status: 'issued', reason: 'X', nested: { zz: 1, a: [{ kk: 1, b: 2 }] } } } });
+  const currentTampered = await audit.verifyChain();
+  check('  and so is editing a current one', currentTampered.ok === false && currentTampered.brokenAtSeq === 1, JSON.stringify(currentTampered));
 
   await prisma.$disconnect();
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);

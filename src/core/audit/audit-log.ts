@@ -113,6 +113,13 @@ export interface AuditEvent extends AuditEventInput {
   prevHash: string;
   hash: string;
   /**
+   * Which serialisation `hash` was computed over. See `hashEvent`.
+   *
+   * Absent means 1, the original scheme: every event written before the field existed is
+   * one, and none of them says so.
+   */
+  hashVersion?: AuditHashVersion;
+  /**
    * Set when this event's personal data has been redacted under an erasure request.
    *
    * The event is not deleted and the chain is not rewritten. `hash` still commits to the
@@ -127,8 +134,52 @@ export const REDACTED = '[redacted]';
 
 const GENESIS = '0'.repeat(64);
 
+/**
+ * 1 -- metadata serialised in whatever key order the object happened to have.
+ * 2 -- metadata serialised with every object's keys sorted, at every depth.
+ *
+ * ## Why there are two (ADR-0020)
+ *
+ * Version 1 hashed `JSON.stringify(metadata)`, which follows insertion order. That is stable
+ * for as long as the object is the one that was hashed. It is not stable across a store
+ * that does not preserve key order, and PostgreSQL's `jsonb` does not: it keeps keys by
+ * length and then bytewise. An event written with `{ status, reason }` came back as
+ * `{ reason, status }`, re-hashed to a different value, and `verifyChain` reported a chain
+ * nobody had touched as broken at that event. In-memory stores round-trip the same object,
+ * so every test passed.
+ *
+ * Version 2 sorts the keys before hashing, so the hash depends on what the metadata says
+ * and not on the order a store returned it in.
+ *
+ * Version 1 events cannot be re-hashed under version 2 -- the stored hash IS the commitment,
+ * and rewriting it is the edit the chain exists to detect. They are verified as what they
+ * are; see `verifyLegacyHash`.
+ */
+export type AuditHashVersion = 1 | 2;
+
+export const CURRENT_AUDIT_HASH_VERSION: AuditHashVersion = 2;
+
+/** A copy with every object's keys in sorted order, at every depth. Arrays keep their order. */
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) out[key] = sortKeysDeep(source[key]);
+    return out;
+  }
+  return value;
+}
+
+/**
+ * The hash of an event, under the version it declares (version 1 when it declares none).
+ *
+ * The envelope's own field order is fixed here and has never depended on anything a store
+ * returns; only `metadata` is caller-shaped, so only `metadata` needed canonicalising.
+ */
 export function hashEvent(e: Omit<AuditEvent, 'hash'>): string {
-  // Canonical, stable serialization of the fields that are chained.
+  const version: AuditHashVersion = e.hashVersion ?? 1;
+  const metadata = e.metadata ?? null;
   const canonical = JSON.stringify({
     seq: e.seq,
     id: e.id,
@@ -138,10 +189,111 @@ export function hashEvent(e: Omit<AuditEvent, 'hash'>): string {
     target: e.target ?? null,
     countryCode: e.countryCode ?? null,
     outcome: e.outcome,
-    metadata: e.metadata ?? null,
+    metadata: version === 2 ? sortKeysDeep(metadata) : metadata,
     prevHash: e.prevHash,
   });
   return createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * How many key orderings `verifyLegacyHash` will try for one event before giving up.
+ *
+ * 8! -- every ordering of eight keys. Metadata here is small and flat: an action's context,
+ * a reason, a count. An event past this is one whose metadata nests objects inside arrays,
+ * and it is reported as unverifiable rather than searched without limit.
+ */
+export const LEGACY_ORDERINGS_LIMIT = 40_320;
+
+/**
+ * Every way of ordering the keys of `value`, at every depth, lazily.
+ *
+ * Yields `value` itself first -- the order the store returned -- because for an in-memory
+ * store, and for any event whose keys happened to already be in the store's order, that is
+ * the answer and no search is needed.
+ */
+function* keyOrderings(value: unknown): Generator<unknown> {
+  if (Array.isArray(value)) {
+    yield* arrayOrderings(value, 0);
+    return;
+  }
+  if (value === null || typeof value !== 'object' || value instanceof Date) {
+    yield value;
+    return;
+  }
+  const source = value as Record<string, unknown>;
+  for (const keys of permutations(Object.keys(source))) {
+    yield* objectOrderings(source, keys, 0);
+  }
+}
+
+function* arrayOrderings(items: unknown[], from: number): Generator<unknown[]> {
+  if (from === items.length) {
+    yield [];
+    return;
+  }
+  for (const head of keyOrderings(items[from])) {
+    for (const rest of arrayOrderings(items, from + 1)) yield [head, ...rest];
+  }
+}
+
+function* objectOrderings(
+  source: Record<string, unknown>,
+  keys: string[],
+  from: number,
+): Generator<Record<string, unknown>> {
+  if (from === keys.length) {
+    yield {};
+    return;
+  }
+  const key = keys[from];
+  for (const head of keyOrderings(source[key])) {
+    for (const rest of objectOrderings(source, keys, from + 1)) yield { [key]: head, ...rest };
+  }
+}
+
+/** Heap-free and in-place-free: the given order first, then the rest. */
+function* permutations<T>(items: T[]): Generator<T[]> {
+  if (items.length <= 1) {
+    yield items.slice();
+    return;
+  }
+  for (let i = 0; i < items.length; i++) {
+    const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+    for (const tail of permutations(rest)) yield [items[i], ...tail];
+  }
+}
+
+export type LegacyVerdict =
+  /** The stored hash is the hash of this content, in the order it was read or another. */
+  | 'verified'
+  /** Every ordering was tried and none produces the stored hash: the content was changed. */
+  | 'mismatch'
+  /** More orderings than the limit. Nothing is known either way. */
+  | 'unverifiable';
+
+/**
+ * Does a version 1 event's stored hash commit to the content it now holds?
+ *
+ * The original key order is gone, so the question cannot be asked directly. It can be asked
+ * exhaustively: the hash was computed over SOME ordering of these keys, so if any ordering
+ * reproduces it, the content is what was hashed. That is as sound as recomputing in the
+ * original order -- a different content that hashes to the same value under any ordering
+ * would be a SHA-256 collision -- and it accepts nothing an untampered event would not.
+ *
+ * `mismatch` is therefore a real finding, exactly as it is for a current event. Only
+ * `unverifiable` is a statement about the limits of the check rather than about the event.
+ */
+export function verifyLegacyHash(
+  e: AuditEvent,
+  limit: number = LEGACY_ORDERINGS_LIMIT,
+): LegacyVerdict {
+  let tried = 0;
+  for (const metadata of keyOrderings(e.metadata ?? null)) {
+    if (tried++ >= limit) return 'unverifiable';
+    const candidate = { ...e, hashVersion: 1 as const, metadata: metadata as AuditEvent['metadata'] };
+    if (hashEvent(candidate) === e.hash) return 'verified';
+  }
+  return 'mismatch';
 }
 
 export interface AuditStore {
@@ -302,6 +454,7 @@ export class AuditLog {
       id: cryptoRandomId(),
       timestamp: new Date().toISOString(),
       prevHash,
+      hashVersion: CURRENT_AUDIT_HASH_VERSION,
     };
     const event: AuditEvent = { ...base, hash: hashEvent(base) };
     await this.store.append(event);
@@ -337,32 +490,48 @@ export class AuditLog {
     truncatedAfterSeq?: number;
     /** Set when the anchor itself could not be trusted. */
     anchorProblem?: 'unsigned' | 'untrusted' | 'no-checkpoint';
+    /**
+     * Events hashed under the original scheme (ADR-0020). Their content is verified like any
+     * other, by a search over key orderings; the count says how much of the log predates the
+     * current scheme.
+     */
+    legacy: number;
+    /**
+     * Legacy events whose content could NOT be checked, because their metadata has more key
+     * orderings than the search will try. Their place in the chain is verified; what they
+     * say is not. Reported rather than counted as verified: an auditor is entitled to know
+     * how much of the log this check did not reach.
+     */
+    legacyUnverifiable: number;
+    /** The first few of those, so they can be examined by hand. */
+    legacyUnverifiableSeqs?: number[];
   }> {
     const events = await this.store.all();
     let prevHash = GENESIS;
     let redacted = 0;
+    let legacy = 0;
+    const unverifiable: number[] = [];
+    const broken = (seq: number) => ({
+      ok: false,
+      length: events.length,
+      redacted,
+      brokenAtSeq: seq,
+      anchored: false,
+      checkpoints: 0,
+      legacy,
+      legacyUnverifiable: unverifiable.length,
+    });
     for (const e of events) {
-      if (e.prevHash !== prevHash) {
-        return {
-          ok: false,
-          length: events.length,
-          redacted,
-          brokenAtSeq: e.seq,
-          anchored: false,
-          checkpoints: 0,
-        };
-      }
+      if (e.prevHash !== prevHash) return broken(e.seq);
       if (e.redactedAt) {
         redacted++;
+      } else if ((e.hashVersion ?? 1) === 1) {
+        legacy++;
+        const verdict = verifyLegacyHash(e);
+        if (verdict === 'mismatch') return broken(e.seq);
+        if (verdict === 'unverifiable') unverifiable.push(e.seq);
       } else if (e.hash !== hashEvent({ ...e })) {
-        return {
-          ok: false,
-          length: events.length,
-          redacted,
-          brokenAtSeq: e.seq,
-          anchored: false,
-          checkpoints: 0,
-        };
+        return broken(e.seq);
       }
       prevHash = e.hash;
     }
@@ -370,7 +539,14 @@ export class AuditLog {
     // The links are intact. That says nothing about the END of the chain, which is what the
     // anchor is for.
     const all = (await this.checkpoints?.all()) ?? [];
-    const base = { length: events.length, redacted, checkpoints: all.length };
+    const base = {
+      length: events.length,
+      redacted,
+      checkpoints: all.length,
+      legacy,
+      legacyUnverifiable: unverifiable.length,
+      ...(unverifiable.length ? { legacyUnverifiableSeqs: unverifiable.slice(0, 20) } : {}),
+    };
     if (!all.length) {
       // Reported, never treated as success. A chain with no anchor is exactly as truncatable
       // as it was before checkpoints existed, and an auditor is entitled to be told so

@@ -3712,7 +3712,7 @@ export interface paths {
         };
         /**
          * Verify the audit hash chain is intact (auditor)
-         * @description Requires the `auditor` role. Checks every link, then the signed checkpoint that binds the tail against the deployment's own public keys (retired keys included, so a rotation does not invalidate earlier checkpoints). `anchored` is false when no trustworthy checkpoint covered the tail; `anchorProblem` says why.
+         * @description Requires the `auditor` role. Checks every link, then the signed checkpoint that binds the tail against the deployment's own public keys (retired keys included, so a rotation does not invalidate earlier checkpoints). `anchored` is false when no trustworthy checkpoint covered the tail; `anchorProblem` says why. Events written before the hash was made independent of key order are verified by a search over their key orderings; `legacy` counts them, and `legacyUnverifiable` counts the ones the search could not reach.
          */
         get: {
             parameters: {
@@ -3746,6 +3746,12 @@ export interface paths {
                              * @enum {string|null}
                              */
                             anchorProblem?: "unsigned" | "untrusted" | "no-checkpoint" | null;
+                            /** @description Events hashed under the original scheme. Their content is verified like any other; an edited one breaks the chain. */
+                            legacy: number;
+                            /** @description Legacy events whose content could not be checked, because their metadata has more key orderings than the search tries. Their place in the chain is verified; what they say is not. */
+                            legacyUnverifiable: number;
+                            /** @description The first of those, at most twenty, for examination by hand. */
+                            legacyUnverifiableSeqs?: number[];
                         };
                     };
                 };

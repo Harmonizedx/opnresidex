@@ -107,7 +107,8 @@
       try {
         const data = await fetch('/audit/verify', { headers: H() }).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
         el.innerHTML = data.ok
-          ? `<span class="pill ok">chain intact</span> ${esc(data.length)} events`
+          ? `<span class="pill ok">chain intact</span> ${esc(data.length)} events` +
+            (data.legacyUnverifiable ? ` <span class="muted">(${esc(data.legacyUnverifiable)} older event(s) could not be content-checked)</span>` : '')
           : `<span class="pill bad">chain broken</span> at seq ${esc(data.brokenAtSeq)}`;
       } catch (e) { el.innerHTML = '<span class="pill bad">error</span> ' + esc(e.message); }
     };

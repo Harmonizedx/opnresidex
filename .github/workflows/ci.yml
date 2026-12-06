@@ -211,6 +211,13 @@ jobs:
       - name: Erasure and retention (chain survives redaction)
         run: npm run smoke:privacy
 
+      # The chain against a store that returns metadata keys in another order, which is what
+      # PostgreSQL does. Every other audit test uses a store that hands back the same object,
+      # and that is how a chain that never verified on a database stayed green (ADR-0020).
+      # The persistence job asserts the same against a real PostgreSQL.
+      - name: Audit chain (verifies whatever order a store returns keys in)
+        run: npm run smoke:audit-chain
+
       # Consent accountability (ORCS §9). Gated because almost every assertion is a REFUSAL --
       # a grant naming no controller, citing an unregistered legal basis, or holding no
       # evidence of agreement must not be written. Those are the paths that silently start
