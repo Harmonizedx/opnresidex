@@ -246,6 +246,53 @@ config). Both routes answer 503 where no profile is declared.
   Unauthenticated, because the applicant's browser arrives here; `state` is required and
   single-use.
 
+## Self-enrolment
+
+A person enrolling themselves, with no operator. **Off unless the jurisdiction declares
+`enrolment.selfService.enabled`**; where it is off, both routes answer 404, exactly as for a
+country the deployment does not serve. Neither route takes a credential.
+
+- `POST /enrolment/self/start` — `{ countryCode, subnationalUnit, identifiers }`, where
+  `identifiers` holds the jurisdiction's required identifier inputs and nothing else. Asks the
+  identity source to challenge the owner and returns `{ reference, expiresAt, challenge }`.
+  `challenge` is `{ "type": "otp" }`, which does not say where the code went, or
+  `{ "type": "redirect", "authorizationUrl" }` for a source the applicant signs in at.
+- `POST /enrolment/self/complete` — `{ countryCode, reference, identifiers }` with the proof
+  added to `identifiers` (`otp`, or `code` after a redirect), and optionally `holderId`,
+  `residenceSince`, `intentToReside`, `address` and `phone`. Always answers 200 with a
+  `status`:
+
+  | `status` | Meaning |
+  | --- | --- |
+  | `issued` | Enrolled. Carries `residentId` and the `credential` (VC-JWT). |
+  | `exists` | The applicant proved ownership and is already enrolled. Carries `residentId`. |
+  | `refused` | Ownership was proved and the jurisdiction's policy refused. Carries `reason`, a `reference` to contest it with, `appealPath` and `humanReview`. `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE` means the residence policy needs evidence only a desk can give. |
+  | `not_verified` | Anything that failed before ownership was proved. No reason is given, deliberately. |
+
+What to build against:
+
+- **A reference is single-use and is spent by any attempt.** A wrong code means starting
+  again, and starts are capped per identifier per day
+  (`enrolment.selfService.attemptsPerIdentifierPerDay`, default 3): the fourth is a 429 with
+  `IDENTIFIER_ATTEMPTS_EXCEEDED`.
+- **`start` answers the same whether or not the source holds the identifier.** A reference
+  is not confirmation that a code was sent.
+- **A body carrying `binding`, `residenceEvidence`, `proofOfResidence`, `residenceMode`,
+  `decidedBy` or `offline` is a 400.** Those belong to the operator route. An applicant
+  supplies claims; evidence is what the deployment obtains from the identity source.
+- Both routes are limited per client address, separately from the global limit:
+  `SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE` (default 10).
+
+- **For a sign-in source, the page the provider redirects to finishes the job.** `start`
+  returns the `authorizationUrl` to send the applicant to. The provider redirects back to the
+  deployment's configured `upstreamOidc.redirectUri` with a `code`; that page posts
+  `{ reference, identifiers: { code } }` to `complete`, using the reference it kept from
+  `start`. It must be a page of the enrolment front end, not
+  `GET /enrolment/upstream/callback`, which consumes the sign-in for the operator flow. The
+  applicant types no identifier: the provider releases it for the person it authenticated.
+
+With the SDK: `client.startSelfEnrolment(body)` and `client.completeSelfEnrolment(body)`.
+
 ## Wallet issuance: OpenID4VCI
 
 An enrolment desk creates an offer; the resident's wallet redeems it. Only the offer needs an

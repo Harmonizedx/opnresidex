@@ -28,6 +28,8 @@ export interface BackgroundJobDeps {
   federatedPeers: () => unknown[];
   syncFederatedStatusLists: () => Promise<unknown>;
   sweepArrivalNotices: () => Promise<unknown>;
+  /** Returns the number of rows removed. A no-op where self-enrolment is not enabled. */
+  purgeSelfEnrolment: () => Promise<number>;
 }
 
 export class BackgroundJobs {
@@ -36,6 +38,7 @@ export class BackgroundJobs {
   private oidcPurgeTimer?: NodeJS.Timeout;
   private arrivalNoticeTimer?: NodeJS.Timeout;
   private auditCheckpointTimer?: NodeJS.Timeout;
+  private selfEnrolmentTimer?: NodeJS.Timeout;
 
   constructor(private deps: BackgroundJobDeps) {}
 
@@ -45,11 +48,18 @@ export class BackgroundJobs {
     this.startFederationRefresh();
     this.startOidcPurge();
     this.startArrivalNoticeSweep();
+    this.startSelfEnrolmentPurge();
   }
 
   /** Stop every job. Safe to call when none were started. */
   stop(): void {
-    for (const t of [this.federationTimer, this.oidcPurgeTimer, this.auditCheckpointTimer, this.arrivalNoticeTimer]) {
+    for (const t of [
+      this.federationTimer,
+      this.oidcPurgeTimer,
+      this.auditCheckpointTimer,
+      this.arrivalNoticeTimer,
+      this.selfEnrolmentTimer,
+    ]) {
       if (t) clearInterval(t);
     }
   }
@@ -151,5 +161,29 @@ export class BackgroundJobs {
     }, seconds * 1000);
     // A housekeeping sweep must not keep the process alive.
     this.oidcPurgeTimer.unref?.();
+  }
+
+  /**
+   * Delete self-enrolments nobody completed, and attempts too old to count.
+   *
+   * An anonymous caller creates this state, so it is the one table whose growth somebody
+   * outside the deployment controls. The ceiling on outstanding enrolments counts only
+   * unexpired rows, so correctness does not depend on this running; the size of the table
+   * does. `SELF_ENROLMENT_PURGE_INTERVAL_SECONDS=0` disables it for deployments that would
+   * rather sweep from cron.
+   */
+  private startSelfEnrolmentPurge(): void {
+    const seconds = Number(process.env.SELF_ENROLMENT_PURGE_INTERVAL_SECONDS ?? 600);
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    this.selfEnrolmentTimer = setInterval(() => {
+      void this.deps
+        .purgeSelfEnrolment()
+        .then((n) => {
+          recordJobSuccess('self_enrolment_purge');
+          if (n > 0) this.log.log(`Self-enrolment: swept ${n} expired record(s)`);
+        })
+        .catch((e) => this.log.warn(`Self-enrolment: sweep failed: ${(e as Error).message}`));
+    }, seconds * 1000);
+    this.selfEnrolmentTimer.unref?.();
   }
 }

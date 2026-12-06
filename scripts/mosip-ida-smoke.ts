@@ -37,6 +37,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MosipIdaAdapter, mosipDigest } from '../src/core/foundational/adapters/mosip-ida.adapter';
 import { ProviderRegistry } from '../src/core/foundational/registry';
+import { parseCountryConfig } from '../src/core/config/country-config';
+import { ResidencyService } from '../src/core/residency/residency-service';
+import { InMemoryStore } from '../src/core/residency/ports';
+import { InMemoryRefusalStore } from '../src/core/residency/refusal';
+import { VcIssuer } from '../src/core/credentials/vc-issuer';
+import { KeyStore } from '../src/core/credentials/keystore';
+import { didKeyFromJwk } from '../src/core/credentials/did';
+import { buildDefaultAssuranceRegistry } from '../src/core/assurance/profiles';
+import { InMemorySelfEnrolmentStore, SelfEnrolmentService } from '../src/core/enrolment/self-enrolment';
 
 let pass = 0;
 let fail = 0;
@@ -527,6 +536,112 @@ async function main() {
   const registry = new ProviderRegistry('test-pepper');
   const resolved = registry.resolve(providerConfig);
   check('MOSIP_IDA resolves to the real adapter, not the generic REST fallback', resolved instanceof MosipIdaAdapter);
+
+  // ---- Self-enrolment through this adapter (ADR-0019) -------------------------
+  // The self-enrolment suite uses the mock source. This is the same channel over the adapter
+  // a deployment would actually run it on, against the server above: the code is requested
+  // from IDA for the identifier, and nothing is issued unless IDA confirms it.
+  console.log('\n  -- self-enrolment over MOSIP IDA');
+  const issuerKey = await KeyStore.generate('mosip-self-enrolment-key');
+  const selfCfg = parseCountryConfig({
+    countryCode: 'NG',
+    countryName: 'Nigeria',
+    defaultSubnationalUnit: 'KT',
+    foundational: {
+      provider: 'MOSIP_IDA',
+      baseUrl,
+      assuranceOnSuccess: 'high',
+      inputs: [
+        { key: 'individualId', label: 'UIN or VID' },
+        { key: 'otp', label: 'One-time code', required: false, secret: true },
+      ],
+      extra: providerConfig.extra,
+    },
+    residency: {
+      minAssurance: 'verified',
+      applicantBinding: { required: true, acceptedMethods: ['authoritative_authentication'] },
+      humanReview: { path: 'Residency Review Desk' },
+    },
+    credential: {
+      issuerDid: didKeyFromJwk(issuerKey.publicJwk),
+      issuerName: 'Katsina State Residency Authority',
+      type: 'StateResidencyCredential',
+      validityDays: 365,
+      context: ['https://www.w3.org/ns/credentials/v2'],
+      appealPath: 'Residency Appeals Office',
+    },
+    enrolment: { selfService: { enabled: true } },
+    subnationalUnits: [{ code: 'KT', name: 'Katsina', parent: 'NG', level: 'state' }],
+  });
+  check('a config enabling self-enrolment over MOSIP_IDA loads', selfCfg.enrolment.selfService.enabled === true);
+  let selfRefusalsSaved = 0;
+  const selfRefusals = new (class extends InMemoryRefusalStore {
+    async save(record: Parameters<InMemoryRefusalStore['save']>[0]) {
+      selfRefusalsSaved++;
+      return super.save(record);
+    }
+  })();
+  const selfService = new SelfEnrolmentService(
+    new ResidencyService(
+      new ProviderRegistry('test-pepper'),
+      new VcIssuer(issuerKey),
+      new InMemoryStore(),
+      () => 'https://id.example/status/ng.json',
+      undefined,
+      buildDefaultAssuranceRegistry(),
+      selfRefusals,
+    ),
+    new InMemorySelfEnrolmentStore(),
+    'test-pepper',
+  );
+
+  received.path = undefined;
+  const selfStart = await selfService.start(selfCfg, { subnationalUnit: 'KT', identifiers: { individualId: UIN } });
+  check('a start asks IDA to send the code', selfStart.status === 'started' && (received.path ?? '').includes('/idauthentication/v1/otp/'), received.path);
+  if (selfStart.status !== 'started') throw new Error('self-enrolment did not start');
+  check('the reference handed out is ours, not MOSIP\'s transaction id', selfStart.reference !== received.transactionID);
+  const otpTransaction = received.transactionID;
+
+  const selfDone = await selfService.complete(selfCfg, {
+    reference: selfStart.reference,
+    identifiers: { individualId: UIN, otp: OTP },
+  });
+  check('completing with the code IDA accepts issues', selfDone.outcome.status === 'issued', JSON.stringify(selfDone.outcome));
+  check('  the auth call carried the transaction id of the code request', received.transactionID === otpTransaction);
+  check('  and asked IDA to check the code', received.requestedAuth?.otp === true && received.requestBlock?.otp === OTP);
+  check(
+    '  the binding is IDA\'s authentication',
+    selfDone.internal.record?.binding.method === 'authoritative_authentication',
+  );
+
+  // A code IDA rejects.
+  const selfStart2 = await selfService.start(selfCfg, { subnationalUnit: 'KT', identifiers: { individualId: UIN } });
+  if (selfStart2.status !== 'started') throw new Error('self-enrolment did not start');
+  authStatus = false;
+  authErrors = [{ errorCode: 'IDA-MLC-002', errorMessage: 'Invalid OTP' }];
+  const selfWrong = await selfService.complete(selfCfg, {
+    reference: selfStart2.reference,
+    identifiers: { individualId: UIN, otp: '000000' },
+  });
+  authStatus = true;
+  authErrors = [];
+  check('a code IDA rejects is not verified, with no reason given', JSON.stringify(selfWrong.outcome) === '{"status":"not_verified"}');
+  check('  MOSIP\'s error code is kept for the audit trail', selfWrong.internal.detail === 'IDA_IDA-MLC-002', selfWrong.internal.detail);
+  check('  and nothing is written to the refusal store', selfRefusalsSaved === 0, String(selfRefusalsSaved));
+
+  // IDA also authenticates on demographics alone, which anybody who knows a name and a
+  // birth date can supply. The channel must not let a completion fall back to that.
+  const selfStart3 = await selfService.start(selfCfg, { subnationalUnit: 'KT', identifiers: { individualId: UIN } });
+  if (selfStart3.status !== 'started') throw new Error('self-enrolment did not start');
+  received.path = undefined;
+  const selfDemo = await selfService.complete(selfCfg, {
+    reference: selfStart3.reference,
+    identifiers: { individualId: UIN, name: 'Amina Bello', dob: '1990/04/11' },
+  });
+  check('a completion offering demographics in place of the code is not verified', selfDemo.outcome.status === 'not_verified');
+  check('  and IDA is never asked', received.path === undefined, received.path);
+  const selfStart4 = await selfService.start(selfCfg, { subnationalUnit: 'KT', identifiers: { individualId: UIN } });
+  check('the fourth start for one identifier in a day is refused', selfStart4.status === 'throttled');
 
   server.close();
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);

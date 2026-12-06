@@ -105,3 +105,14 @@ export function automatedDecider(policyVersion: string): string {
 export function isAutomatedDecider(decidedBy: string): boolean {
   return decidedBy.startsWith('automated:');
 }
+
+/**
+ * What `submittedBy` records when the applicant submitted the enrolment themselves.
+ *
+ * `decidedBy` already says the software decided. This says no operator was involved at any
+ * point before it did, which is a different fact: an operator can submit an enrolment that
+ * the software then decides alone. It is the only durable mark of the self-service channel
+ * on a record, and the reason a credential re-minted for such a resident does not claim a
+ * desk's attestation (ADR-0019 s.7).
+ */
+export const APPLICANT_SUBMITTER = 'applicant';

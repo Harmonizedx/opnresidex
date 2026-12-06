@@ -69,3 +69,5 @@ echo "== driving the real app: identity links over HTTP (ORCS §11) =="
 node scripts/identity-links-nest-e2e.cjs
 echo "== driving the real app: arrival notices over HTTP (ADR-0018) =="
 node scripts/arrival-notice-nest-e2e.cjs
+echo "== driving the real app: self-enrolment over HTTP (ADR-0019) =="
+node scripts/self-enrolment-nest-e2e.cjs

@@ -164,6 +164,9 @@ upstreamOidc:
 residency:
   minAssurance: verified
   proofOfResidence: attestation
+  applicantBinding:
+    required: true
+    acceptedMethods: [authoritative_authentication]
   humanReview:
     path: 'e2e fixture: reconsideration would be requested at the enrolment desk'
     withinDays: 30
@@ -173,6 +176,10 @@ credential:
   type: StateResidencyCredential
   validityDays: 365
   context: [https://www.w3.org/ns/credentials/v2]
+  appealPath: 'Demoland Residency Authority, Appeals Desk'
+enrolment:
+  selfService:
+    enabled: true
 subnationalUnits:
   - { code: DX, name: Demo District, parent: ZZ, level: state }
 `);
@@ -243,8 +250,108 @@ subnationalUnits:
       verified.body.assuranceLevel === 'high',
     );
 
+    // --- Self-enrolment through the same OP (ADR-0019) ----------------------------------
+    // No operator credential on any of these. The applicant types no identifier: the OP
+    // releases it for the person it just authenticated, which is what makes a sign-in an
+    // eligible source and a lookup not one.
+    const selfStart = await post(
+      base,
+      '/enrolment/self/start',
+      { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: {} },
+      { anonymous: true },
+    );
+    check(
+      'POST /enrolment/self/start, with no credential, returns where to sign in',
+      selfStart.status === 200 &&
+        selfStart.body.challenge?.type === 'redirect' &&
+        String(selfStart.body.challenge?.authorizationUrl).startsWith(`${issuer}/authorize`),
+      `${selfStart.status} ${JSON.stringify(selfStart.body).slice(0, 160)}`,
+    );
+    const selfUrl = new URL(selfStart.body.challenge.authorizationUrl);
+    check(
+      'the reference handed to the applicant is not the OP state',
+      selfStart.body.reference !== selfUrl.searchParams.get('state'),
+    );
+    const typed = await post(
+      base,
+      '/enrolment/self/start',
+      { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: { nationalId: INDIVIDUAL_ID } },
+      { anonymous: true },
+    );
+    check('an identifier typed at a sign-in source is refused, not ignored', typed.status === 400, String(typed.status));
+
+    // The page the OP redirects to hands the code to `complete`, with the reference it kept.
+    const selfCode = authorize(selfStart.body.challenge.authorizationUrl);
+    const selfDone = await post(
+      base,
+      '/enrolment/self/complete',
+      { countryCode: 'ZZ', reference: selfStart.body.reference, identifiers: { code: selfCode } },
+      { anonymous: true },
+    );
+    check(
+      'completing with the authorization code issues',
+      selfDone.status === 200 && selfDone.body.status === 'issued' && typeof selfDone.body.credential === 'string',
+      `${selfDone.status} ${JSON.stringify(selfDone.body).slice(0, 200)}`,
+    );
+    check('the national identifier is not in the answer', !JSON.stringify(selfDone.body).includes(INDIVIDUAL_ID));
+
+    const selfReplay = await post(
+      base,
+      '/enrolment/self/complete',
+      { countryCode: 'ZZ', reference: selfStart.body.reference, identifiers: { code: selfCode } },
+      { anonymous: true },
+    );
+    check('the reference cannot be used twice', selfReplay.body.status === 'not_verified');
+
+    // A code from somebody else's sign-in. The nonce in the ID token ties it to the
+    // authorization request this deployment made (as PKCE does at a real OP), so a code
+    // minted for another request must not complete this one.
+    const selfA = await post(base, '/enrolment/self/start', { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: {} }, { anonymous: true });
+    const selfB = await post(base, '/enrolment/self/start', { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: {} }, { anonymous: true });
+    authorize(selfA.body.challenge.authorizationUrl);
+    const codeB = authorize(selfB.body.challenge.authorizationUrl);
+    const crossed = await post(
+      base,
+      '/enrolment/self/complete',
+      { countryCode: 'ZZ', reference: selfA.body.reference, identifiers: { code: codeB } },
+      { anonymous: true },
+    );
+    check(
+      'a code from another sign-in does not complete this enrolment',
+      crossed.status === 200 && JSON.stringify(crossed.body) === '{"status":"not_verified"}',
+      `${crossed.status} ${JSON.stringify(crossed.body)}`,
+    );
+
+    // The same person again, having signed in again, is told they are enrolled.
+    const selfAgain = await post(base, '/enrolment/self/start', { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: {} }, { anonymous: true });
+    const againCode = authorize(selfAgain.body.challenge.authorizationUrl);
+    const selfExists = await post(
+      base,
+      '/enrolment/self/complete',
+      { countryCode: 'ZZ', reference: selfAgain.body.reference, identifiers: { code: againCode } },
+      { anonymous: true },
+    );
+    check(
+      'the owner, signing in again, is told they are already enrolled',
+      selfExists.body.status === 'exists' && selfExists.body.residentId === selfDone.body.residentId,
+      JSON.stringify(selfExists.body),
+    );
+
     // Same OP, same flow, releasing no identifier.
     releaseIdentifier = false;
+    const selfNoId = await post(base, '/enrolment/self/start', { countryCode: 'ZZ', subnationalUnit: 'DX', identifiers: {} }, { anonymous: true });
+    const noIdCode = authorize(selfNoId.body.challenge.authorizationUrl);
+    const selfRefused = await post(
+      base,
+      '/enrolment/self/complete',
+      { countryCode: 'ZZ', reference: selfNoId.body.reference, identifiers: { code: noIdCode } },
+      { anonymous: true },
+    );
+    check(
+      'a sign-in that releases no identifier enrols nobody',
+      JSON.stringify(selfRefused.body) === '{"status":"not_verified"}',
+      JSON.stringify(selfRefused.body),
+    );
     const ch2 = await post(base, '/identity/challenge', { countryCode: 'ZZ', identifiers: {} });
     const code2 = authorize(ch2.body.channel);
     const refused = await post(base, '/identity/verify', {

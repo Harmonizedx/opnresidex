@@ -657,3 +657,41 @@ model ArrivalNotice {
   @@index([direction, status, effectiveAt])
   @@index([credentialId])
 }
+
+// A self-enrolment somebody started and has not yet completed (ADR-0019).
+//
+// The two steps are separate HTTP requests that will not land on the same replica, which is
+// why this is a table and not in-process state. `referenceHash` is the primary key so that a
+// completion consuming an already-deleted row finds nothing: single use is one atomic delete.
+//
+// What is NOT here is the point. The reference handed to the applicant is a bearer secret for
+// the life of the challenge, so only its SHA-256 is kept. The identifier is kept only as a
+// keyed hash. `sourceRef` is the identity source's own reference for the challenge, and it is
+// null for a decoy: a start the source did not answer, recorded so the caller is told exactly
+// what a real one is told, and which can never complete.
+model SelfEnrolmentChallenge {
+  referenceHash   String   @id
+  identifierHash  String
+  countryCode     String
+  subnationalUnit String
+  sourceRef       String?
+  createdAt       DateTime
+  expiresAt       DateTime
+
+  // Swept by expiry: an enrolment the applicant abandoned never comes back.
+  @@index([expiresAt])
+}
+
+// One row per start, for the per-identifier cap.
+//
+// Separate from the challenge because a challenge is deleted when it is used and the attempt
+// has to outlive it: the cap counts starts, whatever came of them.
+model SelfEnrolmentAttempt {
+  id             String   @id @default(uuid())
+  identifierHash String
+  at             DateTime
+
+  @@index([identifierHash, at])
+  // Swept by age, once an attempt is too old to count.
+  @@index([at])
+}

@@ -30,6 +30,7 @@ import {
   PrismaDeliveryStore,
   PrismaArrivalNoticeStore,
   PrismaAuditStore,
+  PrismaSelfEnrolmentStore,
 } from '../src/prisma/prisma.service';
 import { AuditLog, hashEvent } from '../src/core/audit/audit-log';
 import { ArrivalNotice } from '../src/core/residency/arrival-notice';
@@ -392,6 +393,42 @@ async function main() {
   await prisma.auditEvent.update({ where: { seq: 1 }, data: { metadata: { subnationalUnit: 'KT', bindingMethod: 'none', status: 'issued', reason: 'X', nested: { zz: 1, a: [{ kk: 1, b: 2 }] } } } });
   const currentTampered = await audit.verifyChain();
   check('  and so is editing a current one', currentTampered.ok === false && currentTampered.brokenAtSeq === 1, JSON.stringify(currentTampered));
+  console.log('\nSelf-enrolment (ADR-0019): a pending enrolment is single-use, and attempts outlive it:');
+  const selfEnrolment = new PrismaSelfEnrolmentStore(prisma);
+  const t0 = new Date('2026-12-01T09:00:00.000Z');
+  const pending = {
+    referenceHash: 'a'.repeat(64),
+    identifierHash: 'b'.repeat(64),
+    countryCode: 'NG',
+    subnationalUnit: 'KT',
+    sourceRef: 'source-txn-1',
+    createdAt: t0.toISOString(),
+    expiresAt: new Date(t0.getTime() + 600_000).toISOString(),
+  };
+  await selfEnrolment.put(pending);
+  // A decoy: the source issued no challenge. `sourceRef` has to read back as null, not ''.
+  await selfEnrolment.put({ ...pending, referenceHash: 'c'.repeat(64), sourceRef: null });
+  check('unexpired enrolments are counted', (await selfEnrolment.countPending(t0)) === 2);
+  check('  and stop counting once they expire', (await selfEnrolment.countPending(new Date(t0.getTime() + 600_000))) === 0);
+  const race = await Promise.all([selfEnrolment.take(pending.referenceHash), selfEnrolment.take(pending.referenceHash)]);
+  const winners = race.filter((r) => r !== null);
+  check('two concurrent takes of one reference: exactly one finds it', winners.length === 1, String(winners.length));
+  check('  and it reads back whole', JSON.stringify(winners[0]) === JSON.stringify(pending), JSON.stringify(winners[0]));
+  check('  a third take finds nothing', (await selfEnrolment.take(pending.referenceHash)) === null);
+  const decoy = await selfEnrolment.take('c'.repeat(64));
+  check('a decoy reads back with a null source reference', decoy !== null && decoy.sourceRef === null, JSON.stringify(decoy));
+  check('a reference never issued is a miss, not a fault', (await selfEnrolment.take('d'.repeat(64))) === null);
+  await selfEnrolment.recordAttempt(pending.identifierHash, new Date(t0.getTime() - 25 * 3600_000));
+  await selfEnrolment.recordAttempt(pending.identifierHash, t0);
+  await selfEnrolment.recordAttempt(pending.identifierHash, new Date(t0.getTime() + 1000));
+  await selfEnrolment.recordAttempt('e'.repeat(64), t0);
+  const dayBefore = new Date(t0.getTime() - 24 * 3600_000);
+  check('attempts are counted per identifier, within the window', (await selfEnrolment.countAttempts(pending.identifierHash, dayBefore)) === 2);
+  check('  and survive the enrolment they belonged to being used', (await selfEnrolment.countPending(t0)) === 0);
+  await selfEnrolment.put({ ...pending, referenceHash: 'f'.repeat(64), expiresAt: t0.toISOString() });
+  const purged = await selfEnrolment.purge(new Date(t0.getTime() + 1), dayBefore);
+  check('the sweep removes expired enrolments and attempts too old to count', purged === 2, String(purged));
+  check('  and leaves the attempts that still count', (await selfEnrolment.countAttempts(pending.identifierHash, dayBefore)) === 2);
 
   await prisma.$disconnect();
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);

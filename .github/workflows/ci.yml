@@ -228,6 +228,13 @@ jobs:
       - name: Foundational sources (XML/SOAP and imported dataset adapters)
         run: npm run smoke:sources
 
+      # Self-enrolment creates a residency with no operator, so what this gates is mostly
+      # what the channel refuses: a binding or evidence written by the applicant, a start-up
+      # over a source that only performs a lookup, and any answer before ownership is proved
+      # that tells one identifier from another.
+      - name: Self-enrolment (no applicant-supplied evidence, no oracle, start-up refusals)
+        run: npm run smoke:self-enrolment
+
       # The four suites below existed and passed, but ran only under `npm test` -- no CI step
       # referenced them, so nothing gated them on a pull request. That is 136 assertions of
       # coverage the build was not enforcing, on the two areas least able to afford it:

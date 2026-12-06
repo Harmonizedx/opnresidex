@@ -217,6 +217,158 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/enrolment/self/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin a self-enrolment
+         * @description A person enrolling themselves, with no operator. Unauthenticated: the caller is the applicant. Asks the identity source to challenge the owner of the identifier and returns a single-use reference of this deployment's own.
+         *
+         *     Available only where the jurisdiction declares `enrolment.selfService.enabled`, which is refused at start-up unless the identity source authenticates the owner, applicant binding is mandatory, and a human-review and appeal path are declared. Where it is not enabled the route answers 404, exactly as for a country the deployment does not serve.
+         *
+         *     The answer is the same whether or not the identity source holds the identifier, and for a one-time code it does not say where the code was sent. The body may carry only the jurisdiction's required identifier inputs: any other field, including a binding or residence evidence, is a 400.
+         *
+         *     Limited per client address (`SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE`, default 10) and per identifier per day (`enrolment.selfService.attemptsPerIdentifierPerDay`).
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SelfEnrolmentStartRequest"];
+                };
+            };
+            responses: {
+                /** @description The enrolment was started */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SelfEnrolmentStarted"];
+                    };
+                };
+                /** @description Malformed body, an undeclared unit, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction is not served */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address, too many starts for this identifier today (`IDENTIFIER_ATTEMPTS_EXCEEDED`), or too many enrolments already waiting (`TOO_MANY_PENDING`) */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/self/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete a self-enrolment
+         * @description Presents the reference from `start` with the proof: the one-time code, or the authorization code the identity provider redirected back with. The reference is single-use and is spent by any attempt, successful or not.
+         *
+         *     Always 200 with a `status`. `not_verified` is every failure before the identity source confirmed the applicant owns the identity -- an unknown or expired reference, a wrong code, an identifier the source rejected -- and carries no reason, so that a caller who has proved nothing cannot tell which identifiers exist or are enrolled. `exists` and `refused` are returned only after ownership is proved.
+         *
+         *     The jurisdiction's residence policy applies as it does at a desk. Where it requires evidence only an operator can give, the answer is `refused` with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a reference to contest it with, and where to obtain human review.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SelfEnrolmentCompleteRequest"];
+                };
+            };
+            responses: {
+                /** @description The outcome */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SelfEnrolmentOutcome"];
+                    };
+                };
+                /** @description Malformed body, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction is not served */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/identity/challenge": {
         parameters: {
             query?: never;
@@ -7272,6 +7424,71 @@ export interface components {
             rotatedFrom?: string | null;
             /** Format: date-time */
             createdAt?: string;
+        };
+        SelfEnrolmentStartRequest: {
+            countryCode: string;
+            subnationalUnit: string;
+            /** @description The required, non-secret inputs the jurisdiction declares in `foundational.inputs`, and nothing else. Empty for a source the applicant signs in at. */
+            identifiers: {
+                [key: string]: string;
+            };
+        };
+        SelfEnrolmentStarted: {
+            /** @description Opaque and single-use. Present it to `complete`. */
+            reference: string;
+            /** Format: date-time */
+            expiresAt: string;
+            challenge: {
+                /** @enum {string} */
+                type: "otp";
+            } | {
+                /** @enum {string} */
+                type: "redirect";
+                /** Format: uri */
+                authorizationUrl: string;
+            };
+        };
+        SelfEnrolmentCompleteRequest: {
+            countryCode: string;
+            reference: string;
+            /** @description The same identifiers as at start, plus the proof (`otp` or `code`). */
+            identifiers: {
+                [key: string]: string;
+            };
+            holderId?: string;
+            /**
+             * Format: date
+             * @description When the applicant says residence began. A declaration, not evidence.
+             */
+            residenceSince?: string;
+            intentToReside?: boolean;
+            address?: components["schemas"]["ResidenceAddress"];
+            phone?: string;
+        };
+        SelfEnrolmentOutcome: {
+            /** @enum {string} */
+            status: "issued";
+            residentId: string;
+            /** @description The residency credential */
+            credential: string;
+        } | {
+            /** @enum {string} */
+            status: "exists";
+            residentId: string;
+        } | {
+            /** @enum {string} */
+            status: "refused";
+            reason: string;
+            /** @description The reference to contest this refusal with. */
+            reference?: string;
+            appealPath?: string;
+            humanReview?: {
+                path: string;
+                withinDays?: number;
+            };
+        } | {
+            /** @enum {string} */
+            status: "not_verified";
         };
         /** @description The identity an external OpenID Provider released, minimized. `authenticationRef` is an HMAC of the provider's pairwise subject under the deployment pepper -- never the raw `sub`, and NOT a residency `subjectRef` (ADR-0010). Any raw national identifier the provider released is withheld from this object entirely. */
         UpstreamIdentity: {

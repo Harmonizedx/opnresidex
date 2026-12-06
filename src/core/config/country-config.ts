@@ -4,6 +4,10 @@ import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { permitsAutomatedDecisions } from '../residency/decision-mode';
+import {
+  OWNER_AUTHENTICATING_PROVIDERS,
+  ownerAuthenticationOf,
+} from '../foundational/owner-authentication';
 import { ATTESTER_TYPES, AttesterType } from '../proofing/residence';
 import { CONSENT_LEGAL_BASIS_ID } from '../consent/legal-basis';
 import { LEGACY_SUITES } from '../credentials/ld-suites';
@@ -1107,6 +1111,41 @@ const selfServiceSchema = z.object({
     .default(['presentation', 'ussd', 'otp']),
 });
 
+/**
+ * Self-enrolment: a resident enrolling themselves, with no operator (ADR-0019).
+ *
+ * Off by default, and a deployment that does not declare it exposes no self-service route.
+ * Turning it on is refused at load unless the rest of the configuration can carry it -- see
+ * the checks at the end of this file, which are the reason the block can be this small.
+ *
+ * Distinct from the top-level `selfService` block, which is what an ALREADY ENROLLED resident
+ * may do for themselves. This is how somebody becomes one.
+ */
+const selfEnrolmentSchema = z.object({
+  enabled: z.boolean().default(false),
+  /**
+   * How many times in a day an enrolment may be started for one identifier.
+   *
+   * Starting one sends a code to a phone the caller may not own. The request limiter keys on
+   * the client address (ADR-0013), which does not stop one person's phone being targeted from
+   * many addresses, so this is counted against the identifier itself.
+   */
+  attemptsPerIdentifierPerDay: z.number().int().min(1).max(50).default(3),
+  /** How long a started enrolment may be completed for. */
+  challengeTtlSeconds: z.number().int().min(60).max(3600).default(600),
+  /**
+   * The most enrolments that may be waiting to be completed at once. An anonymous caller
+   * creates this state, so it is bounded; at the ceiling a start is refused until some expire.
+   */
+  maxPendingChallenges: z.number().int().min(1).max(1_000_000).default(10_000),
+});
+
+const enrolmentSchema = z.object({
+  selfService: selfEnrolmentSchema.prefault({}),
+});
+
+export type SelfEnrolmentConfig = z.infer<typeof selfEnrolmentSchema>;
+
 const countryConfigSchema = z
   .object({
   countryCode: z.string().length(2),
@@ -1140,6 +1179,8 @@ const countryConfigSchema = z
   federation: federationSchema.prefault({}),
   // Resident self-service and the factors it accepts. Deployment-wide; see selfServiceSchema.
   selfService: selfServiceSchema.prefault({}),
+  // How a person may enrol with no operator. Off by default; see selfEnrolmentSchema.
+  enrolment: enrolmentSchema.prefault({}),
   // Who is accountable for the personal data, and under what law (ORCS §9).
   dataProtection: dataProtectionSchema.prefault({}),
   subnationalUnits: z.array(subnationalUnitSchema).default([]),
@@ -1230,6 +1271,56 @@ const countryConfigSchema = z
           'messaging is configured but contactDirectory.mode is none, so no message can ever ' +
           'be addressed. Set a contact directory, or remove the messaging block.',
       });
+    }
+    // Self-enrolment removes the operator, so everything the operator was covering has to be
+    // carried by configuration that is checked here. Each of these is a way the channel would
+    // otherwise start and then decide about people without what it owes them (ADR-0019 s.5).
+    if (v.enrolment.selfService.enabled) {
+      const at = ['enrolment', 'selfService', 'enabled'];
+      const binding = v.residency.applicantBinding;
+      if (!binding.required || !binding.acceptedMethods.includes('authoritative_authentication')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'self-enrolment requires residency.applicantBinding.required: true with ' +
+            'authoritative_authentication among its acceptedMethods. With binding optional, ' +
+            'anyone who knows an identifier could enrol as its owner, and nobody is present ' +
+            'to notice.',
+        });
+      }
+      const eligible = ownerAuthenticationOf(v.foundational.provider, {
+        authenticatesApplicant: v.foundational.authenticatesApplicant,
+      });
+      if (!eligible) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            `self-enrolment requires a foundational provider that authenticates the owner of ` +
+            `the identifier at the source; "${v.foundational.provider}" does not. ` +
+            `foundational.authenticatesApplicant is a declaration and is not enough on a route ` +
+            `nobody attends. Providers that qualify: ${OWNER_AUTHENTICATING_PROVIDERS.join(', ')}.`,
+        });
+      }
+      if (!v.residency.humanReview) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'self-enrolment requires residency.humanReview: every decision on this channel is ' +
+            'taken by the software alone, so every applicant is owed a way to reach a person.',
+        });
+      }
+      if (!v.credential.appealPath) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'self-enrolment requires credential.appealPath: a refusal with nowhere to contest ' +
+            'it is not one a person can act on.',
+        });
+      }
     }
     // Pairwise subjects are undone by handing every RP the correlatable claim anyway, so
     // flag the combination rather than letting it look like a privacy control.
