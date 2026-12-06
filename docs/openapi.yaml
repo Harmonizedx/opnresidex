@@ -198,6 +198,92 @@ paths:
           description: Missing state, or neither code nor error
         '503':
           description: This deployment declares no upstream provider
+  /enrolment/self/start:
+    post:
+      tags: [identity]
+      summary: Begin a self-enrolment
+      description: >
+        A person enrolling themselves, with no operator. Unauthenticated: the caller is the
+        applicant. Asks the identity source to challenge the owner of the identifier and
+        returns a single-use reference of this deployment's own.
+
+
+        Available only where the jurisdiction declares `enrolment.selfService.enabled`, which
+        is refused at start-up unless the identity source authenticates the owner, applicant
+        binding is mandatory, and a human-review and appeal path are declared. Where it is
+        not enabled the route answers 404, exactly as for a country the deployment does not
+        serve.
+
+
+        The answer is the same whether or not the identity source holds the identifier, and
+        for a one-time code it does not say where the code was sent. The body may carry only
+        the jurisdiction's required identifier inputs: any other field, including a binding
+        or residence evidence, is a 400.
+
+
+        Limited per client address (`SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE`, default 10) and
+        per identifier per day (`enrolment.selfService.attemptsPerIdentifierPerDay`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelfEnrolmentStartRequest'
+      responses:
+        '200':
+          description: The enrolment was started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelfEnrolmentStarted'
+        '400': { description: "Malformed body, an undeclared unit, or a field the request schema does not declare" }
+        '404': { description: The jurisdiction is not served, or has not enabled self-enrolment }
+        '429':
+          description: >
+            Too many requests from this address, too many starts for this identifier today
+            (`IDENTIFIER_ATTEMPTS_EXCEEDED`), or too many enrolments already waiting
+            (`TOO_MANY_PENDING`)
+        '503': { description: The identity source is not configured for this deployment }
+  /enrolment/self/complete:
+    post:
+      tags: [identity]
+      summary: Complete a self-enrolment
+      description: >
+        Presents the reference from `start` with the proof: the one-time code, or the
+        authorization code the identity provider redirected back with. The reference is
+        single-use and is spent by any attempt, successful or not.
+
+
+        Always 200 with a `status`. `not_verified` is every failure before the identity
+        source confirmed the applicant owns the identity -- an unknown or expired reference,
+        a wrong code, an identifier the source rejected -- and carries no reason, so that a
+        caller who has proved nothing cannot tell which identifiers exist or are enrolled.
+        `exists` and `refused` are returned only after ownership is proved.
+
+
+        The jurisdiction's residence policy applies as it does at a desk. Where it requires
+        evidence only an operator can give, the answer is `refused` with
+        `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a reference to contest it with, and where to
+        obtain human review.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelfEnrolmentCompleteRequest'
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelfEnrolmentOutcome'
+        '400': { description: "Malformed body, or a field the request schema does not declare" }
+        '404': { description: The jurisdiction is not served, or has not enabled self-enrolment }
+        '429': { description: Too many requests from this address }
+        '503': { description: The identity source is not configured for this deployment }
   /identity/challenge:
     post:
       tags: [identity]
@@ -4511,6 +4597,90 @@ components:
           nullable: true
           description: The id of the key this one replaced, when it was minted by a rotation.
         createdAt: { type: string, format: date-time }
+    # ---- self-enrolment (ADR-0019) ---------------------------------------------------------
+    SelfEnrolmentStartRequest:
+      type: object
+      additionalProperties: false
+      required: [countryCode, subnationalUnit, identifiers]
+      properties:
+        countryCode: { type: string, pattern: '^[A-Za-z]{2}$' }
+        subnationalUnit: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$' }
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            The required, non-secret inputs the jurisdiction declares in
+            `foundational.inputs`, and nothing else. Empty for a source the applicant signs in
+            at.
+    SelfEnrolmentStarted:
+      type: object
+      required: [reference, expiresAt, challenge]
+      properties:
+        reference:
+          type: string
+          description: Opaque and single-use. Present it to `complete`.
+        expiresAt: { type: string, format: date-time }
+        challenge:
+          oneOf:
+            - type: object
+              required: [type]
+              properties:
+                type: { type: string, enum: [otp] }
+            - type: object
+              required: [type, authorizationUrl]
+              properties:
+                type: { type: string, enum: [redirect] }
+                authorizationUrl: { type: string, format: uri }
+    SelfEnrolmentCompleteRequest:
+      type: object
+      additionalProperties: false
+      required: [countryCode, reference, identifiers]
+      properties:
+        countryCode: { type: string, pattern: '^[A-Za-z]{2}$' }
+        reference: { type: string, pattern: '^[A-Za-z0-9_-]{16,128}$' }
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: The same identifiers as at start, plus the proof (`otp` or `code`).
+        holderId: { type: string, maxLength: 128 }
+        residenceSince:
+          type: string
+          format: date
+          description: When the applicant says residence began. A declaration, not evidence.
+        intentToReside: { type: boolean }
+        address:
+          $ref: '#/components/schemas/ResidenceAddress'
+        phone: { type: string, pattern: '^\+?[0-9]{6,20}$' }
+    SelfEnrolmentOutcome:
+      oneOf:
+        - type: object
+          required: [status, residentId, credential]
+          properties:
+            status: { type: string, enum: [issued] }
+            residentId: { type: string }
+            credential: { type: string, description: The residency credential, as a VC-JWT. }
+        - type: object
+          required: [status, residentId]
+          properties:
+            status: { type: string, enum: [exists] }
+            residentId: { type: string }
+        - type: object
+          required: [status, reason]
+          properties:
+            status: { type: string, enum: [refused] }
+            reason: { type: string }
+            reference: { type: string, description: The reference to contest this refusal with. }
+            appealPath: { type: string }
+            humanReview:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                withinDays: { type: integer }
+        - type: object
+          required: [status]
+          properties:
+            status: { type: string, enum: [not_verified] }
     # ---- new: referenced by /enrolment/upstream/callback -----------------------------------
     UpstreamIdentity:
       type: object

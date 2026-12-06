@@ -39,7 +39,7 @@ import {
   RefusalStore,
   generateRefusalReference,
 } from './refusal';
-import { automatedDecider, decisionModeFor } from './decision-mode';
+import { APPLICANT_SUBMITTER, automatedDecider, decisionModeFor } from './decision-mode';
 import { AssuranceRegistry } from '../assurance/registry';
 import { buildDefaultAssuranceRegistry } from '../assurance/profiles';
 import { generateResidentId } from './resident-id';
@@ -49,7 +49,12 @@ import {
   RetentionSelection,
   selectResidencyDue,
 } from '../privacy/retention';
-import { ApplicantBinding, bindingSatisfies, strongestBinding } from '../proofing/binding';
+import {
+  ApplicantBinding,
+  NO_BINDING,
+  bindingSatisfies,
+  strongestBinding,
+} from '../proofing/binding';
 import { ResidenceAddress } from '../proofing/address';
 import {
   CredentialDeliveryEvent,
@@ -110,7 +115,7 @@ const UNIT_CODE_PATTERN = /^[A-Za-z0-9-]{1,32}$/;
  * declares no units at all (`subnationalUnits` defaults to an empty array), where there is
  * no list to match against but still no reason to accept markup or control characters.
  */
-function validateSubnationalUnit(cfg: CountryConfig, unitCode: string): string | undefined {
+export function validateSubnationalUnit(cfg: CountryConfig, unitCode: string): string | undefined {
   if (typeof unitCode !== 'string' || !UNIT_CODE_PATTERN.test(unitCode)) {
     return 'INVALID_SUBNATIONAL_UNIT';
   }
@@ -183,6 +188,18 @@ export interface IssueResidencyRequest {
    */
   binding?: ApplicantBinding;
   context?: Record<string, unknown>;
+  /**
+   * Set only by `SelfEnrolmentService`: this request comes from an applicant, with no
+   * operator (ADR-0019).
+   *
+   * It changes what `issue()` will take from the request, never what the jurisdiction's
+   * policy requires. On this channel `binding`, `residenceEvidence`, `proofOfResidence`,
+   * `residenceMode`, `decidedBy` and an `offline` context are ignored even if present -- the
+   * self-service request type has no such fields, and this is the second lock behind that
+   * one. Ownership must be authenticated by the identity source itself, and a refusal before
+   * it is proved is returned without being recorded.
+   */
+  channel?: 'self_service';
 }
 
 export type IssueResidencyResult =
@@ -198,6 +215,12 @@ export type IssueResidencyResult =
        */
       reference?: string;
       appealPath?: string;
+      /**
+       * Set on the self-service channel only: whether the applicant had been authenticated
+       * as the owner of the identity when the refusal was reached. Before that point the
+       * caller is told nothing that distinguishes one refusal from another.
+       */
+      ownerAuthenticated?: boolean;
     };
 
 /**
@@ -254,7 +277,10 @@ export class ResidencyService {
     subjectRef?: string,
     mode: 'attended' | 'automated' = 'automated',
   ): Promise<IssueResidencyResult> {
-    if (!this.refusals) return { status: 'rejected', reason };
+    // Every self-service refusal that reaches here is after ownership was proved; the ones
+    // before it go through `refuseBeforeOwnership` and are never recorded.
+    const stage = req.channel === 'self_service' ? { ownerAuthenticated: true } : {};
+    if (!this.refusals) return { status: 'rejected', reason, ...stage };
     const appealPath = cfg.credential.appealPath ?? APPEAL_PATH_UNDECLARED;
     const record: RefusalRecord = {
       reference: generateRefusalReference((n) => randomBytes(n)),
@@ -265,7 +291,7 @@ export class ResidencyService {
         mode === 'automated'
           ? automatedDecider(this.policyVersionFor(cfg))
           : (req.decidedBy ?? 'enrolment'),
-      submittedBy: req.decidedBy,
+      submittedBy: req.channel === 'self_service' ? APPLICANT_SUBMITTER : req.decidedBy,
       appealPath,
       // Where a person obtains HUMAN review, when software refused them. Carried on the record
       // rather than looked up later, so it survives a config change and says what was offered
@@ -277,7 +303,27 @@ export class ResidencyService {
     // Identity only when verification produced a tokenized reference. See refusal.ts.
     if (subjectRef) record.subjectRef = subjectRef;
     await this.refusals.save(record);
-    return { status: 'rejected', reason, reference: record.reference, appealPath };
+    return { status: 'rejected', reason, reference: record.reference, appealPath, ...stage };
+  }
+
+  /**
+   * A refusal reached before the applicant was shown to own the identity.
+   *
+   * At a desk this is recorded like any other: an operator submitted it, and the applicant
+   * in front of them is owed a reference. On the self-service channel there is no proven
+   * applicant to give a reference to, and an anonymous caller must not be able to fill the
+   * refusal store, so it is returned and not written (ADR-0019 s.6).
+   */
+  private async refuseBeforeOwnership(
+    cfg: CountryConfig,
+    req: IssueResidencyRequest,
+    reason: string,
+    subjectRef?: string,
+  ): Promise<IssueResidencyResult> {
+    if (req.channel === 'self_service') {
+      return { status: 'rejected', reason, ownerAuthenticated: false };
+    }
+    return this.refuse(cfg, req, reason, subjectRef);
   }
 
   /** The issuance parameters for a country, given an already-reserved status index. */
@@ -316,7 +362,11 @@ export class ResidencyService {
       },
       applicantBinding: record.binding,
       person: record.person,
-      proofOfResidence: cfg.residency.proofOfResidence,
+      // Matches what `issue()` asserted for a self-enrolled resident: no desk vouched.
+      proofOfResidence:
+        relationshipOf(record).submittedBy === APPLICANT_SUBMITTER
+          ? 'selfDeclared'
+          : cfg.residency.proofOfResidence,
       residence: this.credentialResidence(record.residence),
       provisional: record.provisional,
     };
@@ -480,7 +530,9 @@ export class ResidencyService {
     // arbitrary string here is what turns an unvalidated field into a stored-injection
     // vector for anything downstream that renders it.
     const unitRejection = validateSubnationalUnit(cfg, req.subnationalUnit);
-    if (unitRejection) return this.refuse(cfg, req, unitRejection);
+    if (unitRejection) return this.refuseBeforeOwnership(cfg, req, unitRejection);
+
+    const selfService = req.channel === 'self_service';
 
     // 1. Resolve the foundational provider from country config and verify.
     const provider = this.getProvider(cfg);
@@ -498,13 +550,18 @@ export class ResidencyService {
       if (result.pendingChallenge) {
         return { status: 'challenge', challenge: result.pendingChallenge };
       }
-      return this.refuse(cfg, req, result.reason ?? 'FOUNDATIONAL_REJECTED');
+      return this.refuseBeforeOwnership(cfg, req, result.reason ?? 'FOUNDATIONAL_REJECTED');
     }
 
     // 2. Enforce assurance policy.
     const required = cfg.residency.minAssurance;
     if (ASSURANCE_RANK[result.assuranceLevel] < ASSURANCE_RANK[required]) {
-      return this.refuse(cfg, req, `ASSURANCE_TOO_LOW_${result.assuranceLevel}`, result.identity?.subjectRef);
+      return this.refuseBeforeOwnership(
+        cfg,
+        req,
+        `ASSURANCE_TOO_LOW_${result.assuranceLevel}`,
+        result.identity?.subjectRef,
+      );
     }
 
     // 3. Establish applicant -> identity binding.
@@ -515,10 +572,23 @@ export class ResidencyService {
     // device, an eID redirect) with any the enrolment channel performed (an agent's
     // in-person comparison, a face/fingerprint match), take the strongest, and hold it to
     // this jurisdiction's policy before issuing anything.
-    const binding = strongestBinding(result.applicantBinding, req.binding);
+    //
+    // On the self-service channel only the provider's own attestation counts. Nothing in the
+    // request can bind the applicant, because the applicant wrote the request.
+    const binding = selfService
+      ? (result.applicantBinding ?? NO_BINDING)
+      : strongestBinding(result.applicantBinding, req.binding);
+    if (selfService && binding.method !== 'authoritative_authentication') {
+      return this.refuseBeforeOwnership(
+        cfg,
+        req,
+        'SELF_SERVICE_OWNER_NOT_AUTHENTICATED',
+        result.identity?.subjectRef,
+      );
+    }
     const bindingPolicy = cfg.residency.applicantBinding;
     if (bindingPolicy.required && !bindingSatisfies(binding, bindingPolicy.acceptedMethods)) {
-      return this.refuse(
+      return this.refuseBeforeOwnership(
         cfg,
         req,
         `APPLICANT_BINDING_REQUIRED_${binding.method.toUpperCase()}`,
@@ -575,7 +645,8 @@ export class ResidencyService {
         // evidence capped by the recency rule rather than silently trusted as fresh.
       });
     }
-    for (const ev of req.residenceEvidence ?? []) {
+    // An applicant cannot supply evidence of their own residence. See `channel`.
+    for (const ev of selfService ? [] : (req.residenceEvidence ?? [])) {
       residenceEvidence.push({
         ...ev,
         adminUnit: ev.adminUnit ?? reconcileUnit(cfg.subnationalUnits, ev.reportedUnit, cfg.countryCode),
@@ -594,10 +665,27 @@ export class ResidencyService {
       req.subnationalUnit,
       new Date().toISOString(),
       req.address,
-      { since: req.residenceSince, intentToReside: req.intentToReside, mode: req.residenceMode },
+      {
+        since: req.residenceSince,
+        intentToReside: req.intentToReside,
+        // A reference address or no fixed abode can only be established by an attestation,
+        // which this channel cannot carry, so a self-service applicant is always a dwelling.
+        mode: selfService ? undefined : req.residenceMode,
+      },
     );
     if (residencePolicy.required && !residence.satisfied) {
-      return this.refuse(cfg, req, residence.reason ?? 'PROOF_OF_RESIDENCE_REQUIRED', identity.subjectRef);
+      const reason = residence.reason ?? 'PROOF_OF_RESIDENCE_REQUIRED';
+      // The policy asks for a level this channel's evidence cannot reach. Say what would
+      // reach it -- a desk -- rather than quoting a level the applicant cannot act on. A
+      // duration or address reason is left as it is: those the applicant can act on.
+      const levelShortfall =
+        reason === 'PROOF_OF_RESIDENCE_REQUIRED' || reason.startsWith('PROOF_OF_RESIDENCE_BELOW_');
+      return this.refuse(
+        cfg,
+        req,
+        selfService && levelShortfall ? 'SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE' : reason,
+        identity.subjectRef,
+      );
     }
     const residenceClaim: {
       assuranceLevel: typeof residence.level;
@@ -631,8 +719,10 @@ export class ResidencyService {
     const unit = cfg.subnationalUnits.find((u) => u.code === req.subnationalUnit);
 
     const holderId = req.holderId ?? `urn:resident:${residentId}`;
+    // Never provisional on the self-service channel: `offline` there would be an anonymous
+    // caller's word that the authority could not be reached.
     const provisional =
-      cfg.residency.allowProvisional && req.context?.offline === true ? true : false;
+      !selfService && cfg.residency.allowProvisional && req.context?.offline === true ? true : false;
 
     // 5b. Assemble the credential claims, including the achieved binding.
     const claims: ResidencyClaims = {
@@ -657,7 +747,11 @@ export class ResidencyService {
         dateOfBirth: identity.dateOfBirth,
         gender: identity.gender,
       },
-      proofOfResidence: req.proofOfResidence ?? cfg.residency.proofOfResidence,
+      // The config default names what a DESK does ("attestation"). Asserting it for somebody
+      // no desk saw would put an operator's vouching into a credential nobody vouched for.
+      proofOfResidence: selfService
+        ? 'selfDeclared'
+        : (req.proofOfResidence ?? cfg.residency.proofOfResidence),
       residence: this.credentialResidence(residenceClaim),
       provisional,
     };
@@ -692,7 +786,7 @@ export class ResidencyService {
         decisionModeFor({ binding, residence: residenceClaim }) === 'automated'
           ? automatedDecider(this.policyVersionFor(cfg))
           : (req.decidedBy ?? 'enrolment'),
-      submittedBy: req.decidedBy,
+      submittedBy: selfService ? APPLICANT_SUBMITTER : req.decidedBy,
       at: issued.issuedAt,
     });
 

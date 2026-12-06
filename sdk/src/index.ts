@@ -294,6 +294,22 @@ export class OpenResidencyClient {
     return this.send('post', '/identity/verify', { body: req, auth: 'operator' }) as Promise<IdentityVerifyResponse>;
   }
 
+  // ---- self-enrolment ----
+  /**
+   * Begin a self-enrolment. No credential is sent: the caller is acting for the applicant.
+   * Available only where the jurisdiction has enabled it; 404 otherwise.
+   */
+  startSelfEnrolment(body: RequestBody<Operation<'post', '/enrolment/self/start'>>) {
+    return this.request('post', '/enrolment/self/start', { body, auth: 'none' });
+  }
+  /**
+   * Complete a self-enrolment with the reference from `startSelfEnrolment` and the proof.
+   * Resolves with a `status`; `not_verified` carries no reason by design.
+   */
+  completeSelfEnrolment(body: RequestBody<Operation<'post', '/enrolment/self/complete'>>) {
+    return this.request('post', '/enrolment/self/complete', { body, auth: 'none' });
+  }
+
   // ---- residency ----
   countries() {
     return this.send('get', '/residency/countries', { auth: 'none' }) as Promise<

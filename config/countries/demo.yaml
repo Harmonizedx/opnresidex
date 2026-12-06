@@ -271,6 +271,27 @@ oidc:
 #
 # The two *KeyEnv values name environment variables. Never put a private key in this file.
 #
+# ---------------------------------------------------------------------------
+# Self-enrolment: a resident enrolling themselves, with no operator. OPTIONAL, and OFF.
+#
+# Not enabled here on purpose. This file's provider is MOCK as a bare lookup, and the app
+# refuses to start with self-enrolment over a source that does not authenticate the owner
+# of the identifier -- which is the point of the refusal, not an obstacle to work around.
+# It needs ALL of:
+#   - foundational.provider that authenticates the owner at the source: MOSIP_IDA, or
+#     OIDC / ESIGNET releasing the national identifier. `authenticatesApplicant: true` on a
+#     lookup adapter is NOT enough. (For a local trial only: MOCK with
+#     authenticatesApplicant: true, outside production; its one-time code is 123456.)
+#   - residency.applicantBinding.required: true, accepting authoritative_authentication
+#   - residency.humanReview and credential.appealPath
+#
+# enrolment:
+#   selfService:
+#     enabled: true
+#     attemptsPerIdentifierPerDay: 3   # starts per identifier, whatever came of them
+#     challengeTtlSeconds: 600         # how long a started enrolment may be completed
+#     maxPendingChallenges: 10000      # ceiling on enrolments waiting to be completed
+#
 # upstreamOidc:
 #   issuer: https://esignet.example.gov
 #   authorizationEndpoint: https://esignet.example.gov/authorize

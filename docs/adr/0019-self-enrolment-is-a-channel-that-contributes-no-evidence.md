@@ -1,7 +1,8 @@
 # 19. Self-enrolment is a declared channel that contributes no evidence of its own
 
-- Status: Proposed — a decision for the maintainers; no code implements it. The code today does
-  what section "What the code does today" says
+- Status: Proposed — partly implemented. The channel of sections 1 to 7 exists, without the
+  face match of section 3: `npm run smoke:self-enrolment` asserts it. Sections 8 and 9 are not built.
+  "What the code does today" describes the code before any of it landed
 - Date: 2026-11-30
 - Relates to: [0004](0004-one-deployment-one-jurisdiction.md), [0005](0005-enrolment-capture-layer.md), [0008](0008-assurance-registry-maps-existing-vocabularies.md), [0010](0010-authentication-refs-are-not-residency-identities.md), [0011](0011-residency-anchor-is-a-jurisdiction-choice.md), [0013](0013-rate-limiting-identifies-the-caller.md), [0016](0016-applicants-without-a-foundational-identifier.md)
 

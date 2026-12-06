@@ -71,6 +71,7 @@ import {
 import { WebAuthnAlg } from '../core/sso/webauthn';
 import { JWK } from 'jose';
 import { OperatorKeyRecord, OperatorRecord, OperatorStore } from '../core/operator/operator';
+import { PendingSelfEnrolment, SelfEnrolmentStore } from '../core/enrolment/self-enrolment';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -1738,5 +1739,71 @@ export class PrismaArrivalNoticeStore implements ArrivalNoticeStore {
       orderBy: { at: 'asc' },
     });
     return rows.map(this.toNotice);
+  }
+}
+
+/**
+ * Started self-enrolments and the per-identifier attempt count (ADR-0019).
+ *
+ * `take` is the property that matters: one atomic delete, so two completions racing for the
+ * same reference cannot both find it.
+ */
+@Injectable()
+export class PrismaSelfEnrolmentStore implements SelfEnrolmentStore {
+  constructor(private prisma: PrismaService) {}
+
+  async put(pending: PendingSelfEnrolment): Promise<void> {
+    await this.prisma.selfEnrolmentChallenge.create({
+      data: {
+        referenceHash: pending.referenceHash,
+        identifierHash: pending.identifierHash,
+        countryCode: pending.countryCode,
+        subnationalUnit: pending.subnationalUnit,
+        sourceRef: pending.sourceRef,
+        createdAt: new Date(pending.createdAt),
+        expiresAt: new Date(pending.expiresAt),
+      },
+    });
+  }
+
+  async take(referenceHash: string): Promise<PendingSelfEnrolment | null> {
+    try {
+      const r = await this.prisma.selfEnrolmentChallenge.delete({ where: { referenceHash } });
+      return {
+        referenceHash: r.referenceHash,
+        identifierHash: r.identifierHash,
+        countryCode: r.countryCode,
+        subnationalUnit: r.subnationalUnit,
+        sourceRef: r.sourceRef,
+        createdAt: r.createdAt.toISOString(),
+        expiresAt: r.expiresAt.toISOString(),
+      };
+    } catch {
+      // Prisma throws when the row is absent, which is the ordinary case for a reference
+      // that was never issued or has already been used. That is a miss, not a fault.
+      return null;
+    }
+  }
+
+  async countPending(now: Date): Promise<number> {
+    return this.prisma.selfEnrolmentChallenge.count({ where: { expiresAt: { gt: now } } });
+  }
+
+  async recordAttempt(identifierHash: string, at: Date): Promise<void> {
+    await this.prisma.selfEnrolmentAttempt.create({ data: { identifierHash, at } });
+  }
+
+  async countAttempts(identifierHash: string, since: Date): Promise<number> {
+    return this.prisma.selfEnrolmentAttempt.count({
+      where: { identifierHash, at: { gte: since } },
+    });
+  }
+
+  async purge(now: Date, attemptsBefore: Date): Promise<number> {
+    const [challenges, attempts] = await this.prisma.$transaction([
+      this.prisma.selfEnrolmentChallenge.deleteMany({ where: { expiresAt: { lte: now } } }),
+      this.prisma.selfEnrolmentAttempt.deleteMany({ where: { at: { lt: attemptsBefore } } }),
+    ]);
+    return challenges.count + attempts.count;
   }
 }

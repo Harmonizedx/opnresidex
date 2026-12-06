@@ -10,7 +10,6 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import {
   OperatorGuard,
   RequireRoles,
@@ -18,7 +17,6 @@ import {
   requireOperator,
 } from '../common/operator.guard';
 import { operatorActor } from '../core/operator/operator';
-import { encryptContact } from '../core/messaging/contact-directory';
 import { PlatformService } from '../platform/platform.service';
 import { residentIdPattern } from '../core/residency/resident-id';
 import {
@@ -157,17 +155,7 @@ export class ResidencyController {
    * the one that has to place the call.
    */
   private async recordContact(residentId: string, phone: string): Promise<void> {
-    const e164 = phone.trim();
-    if (!/^\+[1-9]\d{6,14}$/.test(e164)) return; // not E.164; keep nothing rather than guess
-    const phoneHash = createHash('sha256').update(e164).digest('hex');
-    const mode = this.platform.contactDirectoryMode();
-    try {
-      await this.platform
-        .getStore()
-        .setContact(residentId, phoneHash, mode === 'encrypted' ? encryptContact(e164) : null);
-    } catch {
-      // Never fail an issuance over contact storage.
-    }
+    await this.platform.recordResidentContact(residentId, phone);
   }
 
   /**

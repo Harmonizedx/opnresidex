@@ -209,7 +209,7 @@ deliberately absent from the Service.
 | `openresidency_http_request_duration_seconds` (histogram; `method`, `route`, `status`) | Is the service taking requests, and how slowly |
 | `openresidency_issuance_total` (`status`, `reason`, `unit`) | Are enrolments being issued or refused, for what class of reason, in which declared unit |
 | `openresidency_foundational_verification_total` / `_duration_seconds` (`provider`, `outcome`) | Is the national ID source answering, and how fast |
-| `openresidency_background_job_last_success_timestamp_seconds` (`job`) | Are audit checkpoints, peer status syncs and OIDC sweeps still running |
+| `openresidency_background_job_last_success_timestamp_seconds` (`job`) | Are audit checkpoints, peer status syncs, OIDC sweeps and the self-enrolment sweep still running |
 | `process_*`, `nodejs_*` | The runtime |
 
 Every label value is drawn from a bounded set: route patterns, declared unit codes (or
@@ -239,6 +239,15 @@ Revisit when a second service exists.
 ## Production checklist
 
 - Strong `SUBJECT_PEPPER`, `OIDC_COOKIE_SECRET`, `ADMIN_API_KEY`.
+- If a jurisdiction enables self-enrolment (`enrolment.selfService.enabled`), it adds the
+  only routes that create a residency with no operator credential. Before switching it on:
+  set `TRUSTED_PROXY_HOPS` correctly, because those routes are limited per client address
+  (`SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE`, default 10) and a wrong hop count gives every
+  applicant one shared budget; put the same limit at the edge; and alert on the
+  `self_enrolment_purge` job, which removes abandoned enrolments every
+  `SELF_ENROLMENT_PURGE_INTERVAL_SECONDS` (default 600; 0 disables it for deployments that
+  sweep from cron). The app refuses to start with the channel enabled over an identity
+  source that only performs a lookup.
 - A `<CLIENT_ID>_CLIENT_SECRET` for every relying party in your country configs, and
   `USSD_GATEWAY_SECRET` if you expose the USSD webhook. The app refuses to start
   without the RP secrets and the cookie key, so a missing one fails the deploy rather

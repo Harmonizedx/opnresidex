@@ -67,6 +67,11 @@ export type AuditAction =
   // to staff who are not present would put a name in the trail that did not act.
   | 'sso.upstream.start'
   | 'sso.upstream.callback'
+  // A person began, and then completed or failed, enrolling themselves with no operator
+  // (ADR-0019). The actor is the applicant. Neither entry carries an identifier, and the
+  // start carries no target: until ownership is proved there is nobody to attribute it to.
+  | 'enrolment.self.start'
+  | 'enrolment.self.complete'
   // A resident enrolled a WebAuthn passkey (authorized by an existing factor).
   | 'webauthn.register'
   | 'admin.read'

@@ -12,6 +12,31 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
+### Added
+
+**Self-enrolment: a resident can enrol themselves, where a jurisdiction enables it
+(ADR-0019).** Off by default. `enrolment.selfService.enabled` adds
+`POST /enrolment/self/start` and `POST /enrolment/self/complete`, the only routes that create
+a residency with no operator credential; a deployment that does not enable it exposes
+neither. `POST /residency/issue` is unchanged and still requires the `registrar` role.
+
+The configuration is refused at start-up unless applicant binding is mandatory, a
+human-review path and an appeal path are declared, and the foundational adapter authenticates
+the owner of the identifier at the source. MOSIP IDA and an OpenID Provider qualify; a lookup
+adapter does not, whatever `authenticatesApplicant` says, so the shipped Nigeria profile
+cannot enable it.
+
+The self-service request carries no binding and no residence evidence. The jurisdiction's
+existing residence policy decides, and refuses with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`
+where it needs what only a desk can give. Before the source confirms ownership a caller is
+told nothing that distinguishes one identifier from another. Starts are capped per identifier
+per day and per client address (`SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE`).
+
+Adds two tables, `SelfEnrolmentChallenge` and `SelfEnrolmentAttempt` (additive migration), a
+background sweep (`SELF_ENROLMENT_PURGE_INTERVAL_SECONDS`), two audit actions
+(`enrolment.self.start`, `enrolment.self.complete`) and the SDK methods `startSelfEnrolment`
+and `completeSelfEnrolment`. The face-match step-up, service entry points and per-service
+minimum residence levels that ADR-0019 also describes are not implemented.
 ### Fixed
 
 **`GET /audit/verify` reported an untouched audit chain as broken on PostgreSQL (ADR-0020).**

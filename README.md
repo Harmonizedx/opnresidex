@@ -123,7 +123,8 @@ Then open the reference UI at `http://localhost:3000/app/index.html` (enroll, ve
 consoles) and the API docs at `http://localhost:3000/docs`.
 
 Or issue a residency in the demo jurisdiction (MOCK provider, even last digit verifies).
-Issuance is an operator action. The shipped demo config runs `operatorAuth.mode: sharedKey`,
+Issuance is an operator action unless a jurisdiction enables self-enrolment, which is off by
+default (see the caveats below). The shipped demo config runs `operatorAuth.mode: sharedKey`,
 so the key from your `.env` works; a real deployment uses operator SSO and per-operator
 API keys instead (see `docs/API.md`):
 
@@ -315,6 +316,7 @@ worked example and a go-live checklist, in [`docs/INTEGRATION.md`](docs/INTEGRAT
 flowchart TD
   C[Resident] -->|enrols through| OP[Registrar  authenticated operator]
   OP -->|POST /residency/issue| R[Residency Service]
+  C -. self-enrols, only where the jurisdiction enables it .-> R
   R -->|resolve jurisdiction config| CFG[(Country YAML)]
   R -->|verify| F[Foundational Source Layer]
   F --> A1[REST/JSON adapter]
@@ -360,6 +362,7 @@ This repository is the generic public infrastructure, not a single-country app:
 | Resident Registry | Prisma `Resident` model + `ResidencyStore` port; admin listing at `/admin/residents` |
 | Identity Verification API | `POST /identity/verify`, `POST /identity/challenge` |
 | Residency Verification API | `POST /residency/verify`, `GET /residency/{id}` |
+| Self-enrolment (off by default) | `POST /enrolment/self/start`, `POST /enrolment/self/complete`; enabled per jurisdiction with `enrolment.selfService` |
 | State SSO | OpenID Connect provider at `/oidc`, sector clients configured in YAML |
 | Consent Framework | first-class revocable records + signed receipts, `/consent/*` |
 | Audit Framework | tamper-evident hash-chained log, `/audit`, `/audit/verify` |
@@ -489,6 +492,30 @@ This repository is the generic public infrastructure, not a single-country app:
   where an affected person obtains human review, or it refuses to start**: NDPA 2023 s.37, GDPR
   Article 22 and Convention 108+ all require human intervention, the right to be heard, and a
   reviewer able to reach a different answer. Refusals record which of the two decided them.
+- **A resident can enrol themselves only where a jurisdiction enables it, and only on narrow
+  terms.** `enrolment.selfService.enabled` is off by default, and a deployment that leaves it
+  off exposes no self-service route. Switching it on is **refused at start-up** unless
+  applicant binding is mandatory, a human-review path and an appeal path are declared, and
+  the identity source itself authenticates the owner of the identifier. That last condition
+  is a property of the adapter, not a line of configuration: MOSIP IDA and an OpenID Provider
+  that releases the national identifier qualify, and a lookup does not, whatever
+  `authenticatesApplicant` says. **The shipped Nigeria profile therefore cannot enable it**
+  — a NIN match is a lookup, and that profile requires a ward attestation.
+
+  The self-service request has no field for a binding or residence evidence, so nothing an
+  applicant writes counts as either; the jurisdiction's own residence policy decides, and
+  where it needs what only an operator can give, the applicant is refused with a reference
+  and referred to a desk. Until the source confirms ownership a caller is told nothing: a
+  start answers the same for an identifier the source does not hold, and every earlier
+  failure answers `not_verified` with no reason. Starts are capped per identifier per day.
+  `npm run smoke:self-enrolment` asserts each of these; the routes are also limited per
+  client address, which the HTTP suite run by `npm run test:sso-e2e` exercises.
+
+  What it does not do: a self-enrolled resident cannot later raise their residence level; a
+  resident cannot submit a document for somebody to assess; and response **timing** is not
+  equalised, so a patient observer may still tell a held identifier from an unknown one by
+  how long a start takes. The face-match step-up, services as entry points, per-service
+  minimum residence levels and address verification described in ADR-0019 are **not built**.
 - **Enrolment capture is out of scope.** This issues a credential, not a card. There is no
   portrait capture or storage (a photo returned by a foundational source is dropped, never
   persisted), no printed ID-slip renderer, and no schema for local demographic fields — ward,

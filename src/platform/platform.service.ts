@@ -23,6 +23,7 @@ import {
 } from '../core/credentials/federation';
 import { buildDidWebDocument } from '../core/credentials/did';
 import { ResidencyService } from '../core/residency/residency-service';
+import { SelfEnrolmentService } from '../core/enrolment/self-enrolment';
 import { ArrivalNoticeService } from '../core/residency/arrival-notice';
 import { Oid4vciService } from '../core/oid4vci/oid4vci-service';
 import { Oid4vpService } from '../core/oid4vp/oid4vp-service';
@@ -53,6 +54,7 @@ import {
   PrismaOid4vpStore,
   PrismaOidcStore,
   PrismaRefusalStore,
+  PrismaSelfEnrolmentStore,
   PrismaIdentityLinkStore,
   PrismaOtpStore,
   PrismaOperatorStore,
@@ -68,6 +70,7 @@ import {
 import { tokenizeSubject } from '../core/foundational/util';
 import { IdentityLinkRegistry } from '../core/identity/identity-link';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { encryptContact } from '../core/messaging/contact-directory';
 import axios from 'axios';
 import { PRODUCT_NAME } from '../core/kernel/product';
 
@@ -94,6 +97,7 @@ export class PlatformService implements OnModuleDestroy {
   private statusListPublisher!: StatusListPublisher;
   private verifier!: VcVerifier;
   private residency!: ResidencyService;
+  private selfEnrolment!: SelfEnrolmentService;
   private arrivalNotices!: ArrivalNoticeService;
   private oid4vci!: Oid4vciService;
   private oid4vp!: Oid4vpService;
@@ -132,6 +136,7 @@ export class PlatformService implements OnModuleDestroy {
     private deliveryStore: PrismaDeliveryStore,
     private arrivalNoticeStore: PrismaArrivalNoticeStore,
     private breachStore: PrismaBreachStore,
+    private selfEnrolmentStore: PrismaSelfEnrolmentStore,
   ) {}
 
   private initialized = false;
@@ -193,6 +198,9 @@ export class PlatformService implements OnModuleDestroy {
       this.identityLinks,
       this.deliveryStore,
     );
+    // Self-enrolment (ADR-0019). Always constructed, and inert unless a jurisdiction enables
+    // it: the service refuses a config that has not, and the routes answer 404 for one.
+    this.selfEnrolment = new SelfEnrolmentService(this.residency, this.selfEnrolmentStore, pepper);
 
     // OpenID4VCI: the standards-based issuance path that lets a citizen's own wallet
     // pull a credential bound to a key on their device.
@@ -384,6 +392,10 @@ export class PlatformService implements OnModuleDestroy {
       federatedPeers: () => this.federatedPeers,
       syncFederatedStatusLists: () => this.syncFederatedStatusLists(),
       sweepArrivalNotices: () => this.sweepArrivalNotices(),
+      purgeSelfEnrolment: () =>
+        this.listConfigs().some((c) => SelfEnrolmentService.enabledFor(c))
+          ? this.selfEnrolment.purge()
+          : Promise.resolve(0),
     });
     this.jobs.start();
 
@@ -457,6 +469,32 @@ export class PlatformService implements OnModuleDestroy {
     return this.msg.contactDirectoryMode();
   }
 
+  /**
+   * Store what this deployment is configured to keep of a contact number.
+   *
+   * The hash is always kept: it is what USSD matching and duplicate detection use, and it
+   * cannot be dialled or reversed. The ciphertext is kept only under
+   * `contactDirectory.mode: encrypted`, because that is the only mode where this system is
+   * the one that has to place the call.
+   *
+   * Never throws. Shared by the desk and self-enrolment routes: a number that cannot be
+   * stored must not cost an applicant their credential on either.
+   */
+  async recordResidentContact(residentId: string, phone: string): Promise<void> {
+    const e164 = phone.trim();
+    if (!/^\+[1-9]\d{6,14}$/.test(e164)) return; // not E.164; keep nothing rather than guess
+    const phoneHash = createHash('sha256').update(e164).digest('hex');
+    try {
+      await this.store.setContact(
+        residentId,
+        phoneHash,
+        this.contactDirectoryMode() === 'encrypted' ? encryptContact(e164) : null,
+      );
+    } catch {
+      // Never fail an issuance over contact storage.
+    }
+  }
+
 
   // ---- operator identity (delegated to OperatorIdentity) ------------------
 
@@ -511,6 +549,9 @@ export class PlatformService implements OnModuleDestroy {
   }
   getResidency(): ResidencyService {
     return this.residency;
+  }
+  getSelfEnrolment(): SelfEnrolmentService {
+    return this.selfEnrolment;
   }
   getOid4vci(): Oid4vciService {
     return this.oid4vci;

@@ -17,6 +17,7 @@ import { VcApiModule } from './vcapi/vcapi.module';
 import { MetaModule } from './meta/meta.module';
 import { OperatorModule } from './operator/operator.module';
 import { UpstreamModule } from './upstream/upstream.module';
+import { SelfEnrolmentModule } from './self-enrolment/self-enrolment.module';
 import { CallerThrottlerGuard } from './common/caller-throttler.guard';
 import { AssuranceModule } from './assurance/assurance.module';
 import { FederationModule } from './federation/federation.module';
@@ -46,6 +47,7 @@ import { ObservabilityModule } from './observability/observability.module';
     AssuranceModule,
     FederationModule,
     UpstreamModule,
+    SelfEnrolmentModule,
     ObservabilityModule,
   ],
   providers: [
