@@ -384,6 +384,15 @@ This repository is the generic public infrastructure, not a single-country app:
 
 ## Honest caveats (this is a foundation, not a finished national system)
 
+- **The audit log's integrity check was wrong on PostgreSQL until ADR-0020.** An event's hash
+  followed the order its metadata keys were written in, and `jsonb` returns them in another,
+  so `GET /audit/verify` reported an untouched chain as broken. The links between events were
+  always checked correctly, so a removed or reordered event was detectable; an edit to one
+  event's content was not. New events hash metadata with sorted keys. Events written before
+  that are verified by searching their key orderings, and no stored hash is rewritten. An
+  older event whose metadata is too large for that search is reported in
+  `legacyUnverifiable`, not passed. `npm run test:store-e2e` now verifies the chain on a real
+  database, which no test did before.
 - **Issuer key management.** Signing goes through a `Signer` port, so the private key can stay
   inside an HSM and never enter the process: set `ISSUER_KEY_BACKEND=pkcs11` and point
   `PKCS11_LIBRARY` / `PKCS11_KEY_LABEL` at your token. `npm run smoke:hsm` exercises the whole path

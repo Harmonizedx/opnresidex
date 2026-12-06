@@ -1992,7 +1992,10 @@ paths:
         Requires the `auditor` role. Checks every link, then the signed checkpoint that
         binds the tail against the deployment's own public keys (retired keys included, so
         a rotation does not invalidate earlier checkpoints). `anchored` is false when no
-        trustworthy checkpoint covered the tail; `anchorProblem` says why.
+        trustworthy checkpoint covered the tail; `anchorProblem` says why. Events written
+        before the hash was made independent of key order are verified by a search over
+        their key orderings; `legacy` counts them, and `legacyUnverifiable` counts the ones
+        the search could not reach.
       security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
       responses:
         '200':
@@ -2001,7 +2004,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok, length, redacted, anchored, checkpoints]
+                required: [ok, length, redacted, anchored, checkpoints, legacy, legacyUnverifiable]
                 properties:
                   ok: { type: boolean }
                   length: { type: integer }
@@ -2026,6 +2029,21 @@ paths:
                     enum: [unsigned, untrusted, no-checkpoint]
                     nullable: true
                     description: Set when the anchor itself could not be trusted.
+                  legacy:
+                    type: integer
+                    description: >-
+                      Events hashed under the original scheme. Their content is verified like
+                      any other; an edited one breaks the chain.
+                  legacyUnverifiable:
+                    type: integer
+                    description: >-
+                      Legacy events whose content could not be checked, because their
+                      metadata has more key orderings than the search tries. Their place in
+                      the chain is verified; what they say is not.
+                  legacyUnverifiableSeqs:
+                    type: array
+                    items: { type: integer }
+                    description: The first of those, at most twenty, for examination by hand.
         '401': { description: Missing or invalid operator credential }
         '403': { description: The operator lacks the auditor role }
   /admin/residents:
