@@ -369,6 +369,722 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/enrolment/applications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List enrolment applications, oldest first (registrar)
+         * @description The queue. Requires the `registrar` role. An application past its expiry reads `EXPIRED` here whether or not the sweep has yet marked it.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    countryCode?: string;
+                    status?: components["schemas"]["ApplicationStatus"];
+                    subnationalUnit?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page of the queue */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            total: number;
+                            items: components["schemas"]["EnrolmentApplication"][];
+                        };
+                    };
+                };
+                /** @description An unknown status */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction named has not enabled applications */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Submit an enrolment application
+         * @description A resident applies; an officer decides. Unauthenticated: the caller is the applicant. Records what they ask for -- the unit, when residence began, an address -- and returns a reference to show the officer who will decide it.
+         *
+         *     Available only where the jurisdiction declares `enrolment.applications.enabled`; otherwise 404, exactly as for a country the deployment does not serve.
+         *
+         *     The identity source is not asked anything, so the answer is the same whatever the identifier: unknown, known, or already enrolled. The identifier is kept only as a keyed hash, and the reference is returned once and kept only as a hash. The body may carry only the jurisdiction's required identifier inputs and the applicant's declarations: a binding, residence evidence or any other field is a 400.
+         *
+         *     Limited per client address (`APPLICATION_RATE_LIMIT_PER_MINUTE`, default 10) and per identifier per day (`enrolment.applications.attemptsPerIdentifierPerDay`).
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SubmitApplicationRequest"];
+                };
+            };
+            responses: {
+                /** @description The application was recorded */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description `APP-XXXX-XXXX-XXXX-XXXX-XXXX`. Shown to the officer; case and dashes are not significant. */
+                            reference: string;
+                            /** @enum {string} */
+                            status: "SUBMITTED";
+                            /** Format: date-time */
+                            expiresAt: string;
+                        };
+                    };
+                };
+                /** @description Malformed body, an undeclared unit or identifier input, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction is not served */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address, too many applications for this identifier today (`IDENTIFIER_ATTEMPTS_EXCEEDED`), or too many awaiting a decision (`TOO_MANY_OPEN`) */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read an application's status by its reference
+         * @description Unauthenticated: whoever holds the reference may read the status and when it last changed, and nothing else. A POST so that the reference travels in a body and not in a URL. A reference that was never issued is answered exactly as an expired application is.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ApplicationReferenceRequest"];
+                };
+            };
+            responses: {
+                /** @description The status */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApplicationStatusResult"];
+                    };
+                };
+                /** @description Malformed body */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction is not served */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw an application by its reference
+         * @description Unauthenticated: only the holder of the reference can withdraw. Answers with the status as it now stands, whether or not there was an open application to withdraw.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ApplicationReferenceRequest"];
+                };
+            };
+            responses: {
+                /** @description The status after the request */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApplicationStatusResult"];
+                    };
+                };
+                /** @description Malformed body */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The jurisdiction is not served */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find an application by the reference the applicant holds (registrar)
+         * @description How an officer opens the application of the person in front of them. Requires the `registrar` role. The read is audited.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ApplicationReferenceRequest"];
+                };
+            };
+            responses: {
+                /** @description The application */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentApplication"];
+                    };
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one application (registrar)
+         * @description Requires the `registrar` role. The read is audited.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The application */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentApplication"];
+                    };
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/{id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take an application up for review (registrar)
+         * @description Moves it to `UNDER_REVIEW`, in the officer's name. The request body is ignored.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The application, now under review */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentApplication"];
+                    };
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The application is not open, has expired, or is being decided by another officer */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/{id}/request-evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tell the applicant what is missing (registrar)
+         * @description Moves it to `EVIDENCE_PENDING` with a note. Where the applicant left a contact number and this deployment holds it, they are sent the note.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        note: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The application, awaiting evidence */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentApplication"];
+                    };
+                };
+                /** @description Malformed body */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The application is not open, has expired, or is being decided by another officer */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve an application, with the applicant present (registrar)
+         * @description The officer's part of a desk enrolment. The claims -- unit, declared residence, address -- come from the application. The body carries the identifier, presented again by the applicant, which must be the one the application was made for, and what only an operator may supply: the binding and the residence evidence.
+         *
+         *     The decision is made by the same engine as `POST /residency/issue`, under the same policy, with the officer as the decider. Where the policy refuses, the application is `REJECTED` and the answer carries the refusal's reference and appeal path.
+         *
+         *     Only one approval of an application can run at a time: a second, while the first is in progress or after it, is a 409.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ApproveApplicationRequest"];
+                };
+            };
+            responses: {
+                /** @description The outcome */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApproveApplicationResult"];
+                    };
+                };
+                /** @description Malformed body, or a required identifier input is missing */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `IDENTIFIER_DOES_NOT_MATCH_APPLICATION`, `APPLICATION_NOT_OPEN`, `APPLICATION_EXPIRED` or `DECIDED_BY_ANOTHER_OFFICER`. The application is unchanged. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrolment/applications/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject an application on what the officer found (registrar)
+         * @description Without an enrolment being attempted. Recorded as a refusal like any other, with a reference, the appeal path, and the officer as the decider.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description A code, such as `APPLICANT_DID_NOT_ATTEND`. Not free text about a person. */
+                        reason: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The application, rejected, and its refusal */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ApplicationRejected"];
+                    };
+                };
+                /** @description Malformed body */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The application is not open, has expired, or is being decided by another officer */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/identity/challenge": {
         parameters: {
             query?: never;
@@ -7424,6 +8140,108 @@ export interface components {
             rotatedFrom?: string | null;
             /** Format: date-time */
             createdAt?: string;
+        };
+        /** @enum {string} */
+        ApplicationStatus: "SUBMITTED" | "UNDER_REVIEW" | "EVIDENCE_PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "EXPIRED";
+        SubmitApplicationRequest: {
+            countryCode: string;
+            subnationalUnit: string;
+            /** @description The required, non-secret inputs the jurisdiction declares in `foundational.inputs`, and nothing else. */
+            identifiers: {
+                [key: string]: string;
+            };
+            /**
+             * Format: date
+             * @description A declaration
+             */
+            residenceSince?: string;
+            intentToReside?: boolean;
+            /** @enum {string} */
+            residenceMode?: "dwelling" | "reference_address" | "no_fixed_abode";
+            address?: components["schemas"]["ResidenceAddress"];
+            /** @description Where to tell the applicant what was decided. Kept as the contact directory is configured to keep one. */
+            phone?: string;
+        };
+        ApplicationReferenceRequest: {
+            countryCode: string;
+            reference: string;
+        };
+        ApplicationStatusResult: {
+            status: components["schemas"]["ApplicationStatus"];
+            /** Format: date-time */
+            updatedAt?: string;
+        };
+        /** @description An application as an officer sees it. It holds the applicant's claims and nothing from the identity source; the identifier, the reference and the contact number are not shown. */
+        EnrolmentApplication: {
+            id: string;
+            countryCode: string;
+            subnationalUnit: string;
+            status: components["schemas"]["ApplicationStatus"];
+            residenceSince?: string;
+            intentToReside?: boolean;
+            residenceMode?: string;
+            address?: components["schemas"]["ResidenceAddress"];
+            /** @description Whether the applicant left a contact number. */
+            hasContact: boolean;
+            /** Format: date-time */
+            submittedAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** @description Set on approval. */
+            residentId?: string;
+            /** @description Set on rejection. */
+            refusalReference?: string;
+            history: {
+                status: components["schemas"]["ApplicationStatus"];
+                /** @description `applicant`, an operator, or `system` for expiry. */
+                by: string;
+                /** Format: date-time */
+                at: string;
+                note?: string;
+            }[];
+        };
+        ApproveApplicationRequest: {
+            /** @description The identifier, presented again by the applicant, plus any proof the source needs. */
+            identifiers: {
+                [key: string]: string;
+            };
+            challengeRef?: string;
+            binding?: components["schemas"]["ApplicantBinding"];
+            residenceEvidence?: components["schemas"]["ResidenceEvidence"][];
+            proofOfResidence?: string;
+            holderId?: string;
+            offline?: boolean;
+        };
+        ApplicationRejected: {
+            /** @enum {string} */
+            status: "rejected";
+            application: components["schemas"]["EnrolmentApplication"];
+            reason: string;
+            /** @description The refusal reference the applicant contests it with. */
+            reference?: string;
+            appealPath?: string;
+        };
+        ApproveApplicationResult: {
+            /** @enum {string} */
+            status: "approved";
+            application: components["schemas"]["EnrolmentApplication"];
+            residentId: string;
+            credentialJwt: string;
+        } | {
+            /** @enum {string} */
+            status: "already_enrolled";
+            application: components["schemas"]["EnrolmentApplication"];
+            residentId: string;
+        } | components["schemas"]["ApplicationRejected"] | {
+            /** @enum {string} */
+            status: "challenge";
+            challenge: {
+                type: string;
+                channel: string;
+                challengeRef: string;
+            };
         };
         SelfEnrolmentStartRequest: {
             countryCode: string;

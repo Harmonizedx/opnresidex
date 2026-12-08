@@ -31,7 +31,9 @@ import {
   PrismaArrivalNoticeStore,
   PrismaAuditStore,
   PrismaSelfEnrolmentStore,
+  PrismaApplicationStore,
 } from '../src/prisma/prisma.service';
+import { EnrolmentApplication, OPEN_APPLICATION_STATUSES } from '../src/core/enrolment/application';
 import { AuditLog, hashEvent } from '../src/core/audit/audit-log';
 import { ArrivalNotice } from '../src/core/residency/arrival-notice';
 import { IdentityLinkRegistry } from '../src/core/identity/identity-link';
@@ -429,6 +431,121 @@ async function main() {
   const purged = await selfEnrolment.purge(new Date(t0.getTime() + 1), dayBefore);
   check('the sweep removes expired enrolments and attempts too old to count', purged === 2, String(purged));
   check('  and leaves the attempts that still count', (await selfEnrolment.countAttempts(pending.identifierHash, dayBefore)) === 2);
+
+  console.log('\nEnrolment applications (ADR-0021): every column, and one officer per decision:');
+  const applicationStore = new PrismaApplicationStore(prisma);
+  // Compared with keys sorted: `jsonb` returns an object's keys in its own order, and the
+  // property under test is what the row says, not the order it says it in.
+  const canon = (v: unknown): string =>
+    JSON.stringify(v, (_k, x) =>
+      x && typeof x === 'object' && !Array.isArray(x)
+        ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : x,
+    );
+  const a0 = new Date('2026-12-01T09:00:00.000Z');
+  // Non-default and non-empty in every optional column, so a dropped one is seen.
+  const application: EnrolmentApplication = {
+    id: '77777777-7777-7777-7777-777777777777',
+    referenceHash: '1'.repeat(64),
+    identifierHash: '2'.repeat(64),
+    countryCode: 'NG',
+    subnationalUnit: 'KT',
+    status: 'SUBMITTED',
+    residenceSince: '2024-03-01',
+    intentToReside: false,
+    residenceMode: 'reference_address',
+    address: { lines: ['12 Ahmadu Bello Way', 'Rigasa'], postalCode: '800001', adminUnit: 'KT' },
+    contactHash: '3'.repeat(64),
+    contactCiphertext: 'v1.iv.tag.ct',
+    submittedAt: a0.toISOString(),
+    updatedAt: a0.toISOString(),
+    expiresAt: new Date(a0.getTime() + 30 * 86_400_000).toISOString(),
+    history: [{ status: 'SUBMITTED', by: 'applicant', at: a0.toISOString() }],
+  };
+  await applicationStore.create(application);
+  const readBack = await applicationStore.findById(application.id);
+  check('an application reads back whole', canon(readBack) === canon(application), canon(readBack));
+  check('  `intentToReside: false` is kept as false, not dropped', readBack?.intentToReside === false);
+  check('it is found by the hash of its reference', (await applicationStore.findByReferenceHash('1'.repeat(64)))?.id === application.id);
+  check('  and an unknown hash finds nothing', (await applicationStore.findByReferenceHash('9'.repeat(64))) === null);
+  const bare: EnrolmentApplication = {
+    id: '88888888-8888-8888-8888-888888888888',
+    referenceHash: '4'.repeat(64),
+    identifierHash: '5'.repeat(64),
+    countryCode: 'NG',
+    subnationalUnit: 'KD',
+    status: 'SUBMITTED',
+    submittedAt: new Date(a0.getTime() + 1000).toISOString(),
+    updatedAt: new Date(a0.getTime() + 1000).toISOString(),
+    expiresAt: new Date(a0.getTime() + 60_000).toISOString(),
+    history: [{ status: 'SUBMITTED', by: 'applicant', at: new Date(a0.getTime() + 1000).toISOString() }],
+  };
+  await applicationStore.create(bare);
+  const bareBack = await applicationStore.findById(bare.id);
+  check('absent optionals read back absent, not null', canon(bareBack) === canon(bare), canon(bareBack));
+  check('open applications are counted until they expire', (await applicationStore.countOpen(a0)) === 2 && (await applicationStore.countOpen(new Date(a0.getTime() + 61_000))) === 1);
+  const queue = await applicationStore.list({ countryCode: 'NG', status: 'SUBMITTED' });
+  check('the queue comes oldest first', queue.total === 2 && queue.items.map((x) => x.id).join() === `${application.id},${bare.id}`);
+  check('  and filters by unit', (await applicationStore.list({ subnationalUnit: 'KD' })).items.map((x) => x.id).join() === bare.id);
+
+  const at1 = new Date(a0.getTime() + 5000).toISOString();
+  const taken = await applicationStore.transition(application.id, ['SUBMITTED'], {
+    status: 'UNDER_REVIEW',
+    event: { status: 'UNDER_REVIEW', by: 'operator:Officer A', at: at1 },
+  });
+  check('a transition moves the state and appends to the history in one step', taken?.status === 'UNDER_REVIEW' && taken.history.length === 2 && taken.history[1].by === 'operator:Officer A' && taken.updatedAt === at1, JSON.stringify(taken?.history));
+  check('  a transition from a state it is not in changes nothing', (await applicationStore.transition(application.id, ['SUBMITTED'], { status: 'REJECTED', event: { status: 'REJECTED', by: 'x', at: at1 } })) === null);
+  const at2 = new Date(a0.getTime() + 9000).toISOString();
+  const raced = await Promise.all(
+    ['operator:Officer A', 'operator:Officer B'].map((by) =>
+      applicationStore.transition(application.id, OPEN_APPLICATION_STATUSES, {
+        status: 'APPROVED',
+        residentId: 'KT-APPL-0001-A',
+        event: { status: 'APPROVED', by, at: at2 },
+      }),
+    ),
+  );
+  check('two officers deciding at once: exactly one succeeds', raced.filter((r) => r !== null).length === 1, String(raced.filter((r) => r !== null).length));
+  const decided = await applicationStore.findById(application.id);
+  check('  the decision is recorded once, with the resident', decided?.status === 'APPROVED' && decided.residentId === 'KT-APPL-0001-A' && decided.history.filter((e) => e.status === 'APPROVED').length === 1);
+  check('  and the claims are untouched by it', decided?.residenceSince === '2024-03-01' && decided.address?.lines.length === 2 && decided.contactHash === '3'.repeat(64));
+  // A claim: what an approval holds while its enrolment runs.
+  const held: EnrolmentApplication = { ...bare, id: '99999999-9999-9999-9999-999999999999', referenceHash: '6'.repeat(64), expiresAt: new Date(a0.getTime() + 86_400_000).toISOString() };
+  await applicationStore.create(held);
+  const c0 = new Date(a0.getTime() + 10_000);
+  const claims = await Promise.all(
+    ['token-a', 'token-b'].map((token) =>
+      applicationStore.claim(held.id, OPEN_APPLICATION_STATUSES, { token, now: c0, until: new Date(c0.getTime() + 120_000) }),
+    ),
+  );
+  check('two officers claiming at once: exactly one holds it', claims.filter(Boolean).length === 1, JSON.stringify(claims));
+  const holder = claims[0] ? 'token-a' : 'token-b';
+  const other = claims[0] ? 'token-b' : 'token-a';
+  const c1 = new Date(c0.getTime() + 1000).toISOString();
+  check('while it is held, nobody else can move it', (await applicationStore.transition(held.id, OPEN_APPLICATION_STATUSES, { status: 'REJECTED', event: { status: 'REJECTED', by: 'x', at: c1 } })) === null);
+  check('  not with the wrong token either', (await applicationStore.transition(held.id, OPEN_APPLICATION_STATUSES, { status: 'REJECTED', event: { status: 'REJECTED', by: 'x', at: c1 }, lockToken: other })) === null);
+  check('  and the expiry sweep leaves it alone', (await applicationStore.expire(new Date(a0.getTime() + 20_000))) === 0);
+  await applicationStore.release(held.id, other);
+  check('releasing with the wrong token releases nothing', !(await applicationStore.claim(held.id, OPEN_APPLICATION_STATUSES, { token: 'token-c', now: new Date(c0.getTime() + 2000), until: new Date(c0.getTime() + 60_000) })));
+  const byHolder = await applicationStore.transition(held.id, OPEN_APPLICATION_STATUSES, { status: 'UNDER_REVIEW', event: { status: 'UNDER_REVIEW', by: 'operator:Holder', at: c1 }, lockToken: holder });
+  check('the holder completes its transition, which gives the claim up', byHolder?.status === 'UNDER_REVIEW' && (await applicationStore.claim(held.id, OPEN_APPLICATION_STATUSES, { token: 'token-d', now: new Date(c0.getTime() + 3000), until: new Date(c0.getTime() + 5000) })));
+  check('a claim that lapsed no longer holds', await applicationStore.claim(held.id, OPEN_APPLICATION_STATUSES, { token: 'token-e', now: new Date(c0.getTime() + 6000), until: new Date(c0.getTime() + 7000) }));
+  await applicationStore.release(held.id, 'token-e');
+  check('  and a released one can be claimed at once', await applicationStore.claim(held.id, OPEN_APPLICATION_STATUSES, { token: 'token-f', now: new Date(c0.getTime() + 6500), until: new Date(c0.getTime() + 6600) }));
+  check('a decided application cannot be claimed', !(await applicationStore.claim(application.id, OPEN_APPLICATION_STATUSES, { token: 'token-g', now: c0, until: new Date(c0.getTime() + 1000) })));
+  const heldBack = await applicationStore.findById(held.id);
+  check('none of that shows on the application', heldBack !== null && !('lockToken' in heldBack) && !('lockedUntil' in heldBack));
+
+  const expiredCount = await applicationStore.expire(new Date(a0.getTime() + 61_000));
+  const expiredRow = await applicationStore.findById(bare.id);
+  check('the expiry sweep marks only what is open and past its time', expiredCount === 1 && expiredRow?.status === 'EXPIRED' && expiredRow.history.at(-1)?.by === 'system', `${expiredCount} ${expiredRow?.status}`);
+  check('  and leaves a decided application alone', (await applicationStore.findById(application.id))?.status === 'APPROVED');
+  const rejectedWithRef = await applicationStore.transition(bare.id, ['EXPIRED'], {
+    status: 'EXPIRED',
+    refusalReference: 'REF-AAAA-BBBB-CCCC-DDDD-EEEE',
+    event: { status: 'EXPIRED', by: 'system', at: at2, note: 'n' },
+  });
+  check('a refusal reference is kept when one is set', rejectedWithRef?.refusalReference === 'REF-AAAA-BBBB-CCCC-DDDD-EEEE');
 
   await prisma.$disconnect();
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);

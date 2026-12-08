@@ -284,6 +284,312 @@ paths:
         '404': { description: The jurisdiction is not served, or has not enabled self-enrolment }
         '429': { description: Too many requests from this address }
         '503': { description: The identity source is not configured for this deployment }
+  /enrolment/applications:
+    post:
+      tags: [identity]
+      summary: Submit an enrolment application
+      description: >
+        A resident applies; an officer decides. Unauthenticated: the caller is the applicant.
+        Records what they ask for -- the unit, when residence began, an address -- and
+        returns a reference to show the officer who will decide it.
+
+
+        Available only where the jurisdiction declares `enrolment.applications.enabled`;
+        otherwise 404, exactly as for a country the deployment does not serve.
+
+
+        The identity source is not asked anything, so the answer is the same whatever the
+        identifier: unknown, known, or already enrolled. The identifier is kept only as a
+        keyed hash, and the reference is returned once and kept only as a hash. The body
+        may carry only the jurisdiction's required identifier inputs and the applicant's
+        declarations: a binding, residence evidence or any other field is a 400.
+
+
+        Limited per client address (`APPLICATION_RATE_LIMIT_PER_MINUTE`, default 10) and per
+        identifier per day (`enrolment.applications.attemptsPerIdentifierPerDay`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitApplicationRequest'
+      responses:
+        '201':
+          description: The application was recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference, status, expiresAt]
+                properties:
+                  reference:
+                    type: string
+                    description: "`APP-XXXX-XXXX-XXXX-XXXX-XXXX`. Shown to the officer; case and dashes are not significant."
+                  status: { type: string, enum: [SUBMITTED] }
+                  expiresAt: { type: string, format: date-time }
+        '400': { description: "Malformed body, an undeclared unit or identifier input, or a field the request schema does not declare" }
+        '404': { description: The jurisdiction is not served, or has not enabled applications }
+        '429':
+          description: >
+            Too many requests from this address, too many applications for this identifier
+            today (`IDENTIFIER_ATTEMPTS_EXCEEDED`), or too many awaiting a decision
+            (`TOO_MANY_OPEN`)
+    get:
+      tags: [identity]
+      summary: List enrolment applications, oldest first (registrar)
+      description: >
+        The queue. Requires the `registrar` role. An application past its expiry reads
+        `EXPIRED` here whether or not the sweep has yet marked it.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: countryCode, in: query, required: false, schema: { type: string } }
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/ApplicationStatus' }
+        - { name: subnationalUnit, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: A page of the queue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, items]
+                properties:
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/EnrolmentApplication' }
+        '400': { description: An unknown status }
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: The jurisdiction named has not enabled applications }
+  /enrolment/applications/status:
+    post:
+      tags: [identity]
+      summary: Read an application's status by its reference
+      description: >
+        Unauthenticated: whoever holds the reference may read the status and when it last
+        changed, and nothing else. A POST so that the reference travels in a body and not in
+        a URL. A reference that was never issued is answered exactly as an expired
+        application is.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationReferenceRequest'
+      responses:
+        '200':
+          description: The status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationStatusResult'
+        '400': { description: Malformed body }
+        '404': { description: The jurisdiction is not served, or has not enabled applications }
+        '429': { description: Too many requests from this address }
+  /enrolment/applications/withdraw:
+    post:
+      tags: [identity]
+      summary: Withdraw an application by its reference
+      description: >
+        Unauthenticated: only the holder of the reference can withdraw. Answers with the
+        status as it now stands, whether or not there was an open application to withdraw.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationReferenceRequest'
+      responses:
+        '200':
+          description: The status after the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationStatusResult'
+        '400': { description: Malformed body }
+        '404': { description: The jurisdiction is not served, or has not enabled applications }
+        '429': { description: Too many requests from this address }
+  /enrolment/applications/find:
+    post:
+      tags: [identity]
+      summary: Find an application by the reference the applicant holds (registrar)
+      description: >
+        How an officer opens the application of the person in front of them. Requires the
+        `registrar` role. The read is audited.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationReferenceRequest'
+      responses:
+        '200':
+          description: The application
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrolmentApplication'
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application, or the jurisdiction has not enabled applications }
+  /enrolment/applications/{id}:
+    get:
+      tags: [identity]
+      summary: Read one application (registrar)
+      description: Requires the `registrar` role. The read is audited.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The application
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrolmentApplication'
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+  /enrolment/applications/{id}/review:
+    post:
+      tags: [identity]
+      summary: Take an application up for review (registrar)
+      description: Moves it to `UNDER_REVIEW`, in the officer's name. The request body is ignored.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The application, now under review
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrolmentApplication'
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+        '409': { description: "The application is not open, has expired, or is being decided by another officer" }
+  /enrolment/applications/{id}/request-evidence:
+    post:
+      tags: [identity]
+      summary: Tell the applicant what is missing (registrar)
+      description: >
+        Moves it to `EVIDENCE_PENDING` with a note. Where the applicant left a contact
+        number and this deployment holds it, they are sent the note.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [note]
+              properties:
+                note: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '200':
+          description: The application, awaiting evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrolmentApplication'
+        '400': { description: Malformed body }
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+        '409': { description: "The application is not open, has expired, or is being decided by another officer" }
+  /enrolment/applications/{id}/approve:
+    post:
+      tags: [identity]
+      summary: Approve an application, with the applicant present (registrar)
+      description: >
+        The officer's part of a desk enrolment. The claims -- unit, declared residence,
+        address -- come from the application. The body carries the identifier, presented
+        again by the applicant, which must be the one the application was made for, and what
+        only an operator may supply: the binding and the residence evidence.
+
+
+        The decision is made by the same engine as `POST /residency/issue`, under the same
+        policy, with the officer as the decider. Where the policy refuses, the application
+        is `REJECTED` and the answer carries the refusal's reference and appeal path.
+
+
+        Only one approval of an application can run at a time: a second, while the first is
+        in progress or after it, is a 409.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveApplicationRequest'
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApproveApplicationResult'
+        '400': { description: "Malformed body, or a required identifier input is missing" }
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+        '409':
+          description: >
+            `IDENTIFIER_DOES_NOT_MATCH_APPLICATION`, `APPLICATION_NOT_OPEN`,
+            `APPLICATION_EXPIRED` or `DECIDED_BY_ANOTHER_OFFICER`. The application is
+            unchanged.
+        '503': { description: The identity source is not configured for this deployment }
+  /enrolment/applications/{id}/reject:
+    post:
+      tags: [identity]
+      summary: Reject an application on what the officer found (registrar)
+      description: >
+        Without an enrolment being attempted. Recorded as a refusal like any other, with a
+        reference, the appeal path, and the officer as the decider.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  pattern: '^[A-Z][A-Z0-9_]{2,63}$'
+                  description: A code, such as `APPLICANT_DID_NOT_ATTEND`. Not free text about a person.
+      responses:
+        '200':
+          description: The application, rejected, and its refusal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationRejected'
+        '400': { description: Malformed body }
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+        '409': { description: "The application is not open, has expired, or is being decided by another officer" }
   /identity/challenge:
     post:
       tags: [identity]
@@ -4597,6 +4903,133 @@ components:
           nullable: true
           description: The id of the key this one replaced, when it was minted by a rotation.
         createdAt: { type: string, format: date-time }
+    # ---- enrolment applications (ADR-0021) -------------------------------------------------
+    ApplicationStatus:
+      type: string
+      enum: [SUBMITTED, UNDER_REVIEW, EVIDENCE_PENDING, APPROVED, REJECTED, WITHDRAWN, EXPIRED]
+    SubmitApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [countryCode, subnationalUnit, identifiers]
+      properties:
+        countryCode: { type: string, pattern: '^[A-Za-z]{2}$' }
+        subnationalUnit: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$' }
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            The required, non-secret inputs the jurisdiction declares in
+            `foundational.inputs`, and nothing else.
+        residenceSince: { type: string, format: date, description: A declaration, not evidence. }
+        intentToReside: { type: boolean }
+        residenceMode: { type: string, enum: [dwelling, reference_address, no_fixed_abode] }
+        address:
+          $ref: '#/components/schemas/ResidenceAddress'
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{6,20}$'
+          description: Where to tell the applicant what was decided. Kept as the contact directory is configured to keep one.
+    ApplicationReferenceRequest:
+      type: object
+      additionalProperties: false
+      required: [countryCode, reference]
+      properties:
+        countryCode: { type: string, pattern: '^[A-Za-z]{2}$' }
+        reference: { type: string }
+    ApplicationStatusResult:
+      type: object
+      required: [status]
+      properties:
+        status: { $ref: '#/components/schemas/ApplicationStatus' }
+        updatedAt: { type: string, format: date-time }
+    EnrolmentApplication:
+      type: object
+      description: >-
+        An application as an officer sees it. It holds the applicant's claims and nothing
+        from the identity source; the identifier, the reference and the contact number are
+        not shown.
+      required: [id, countryCode, subnationalUnit, status, hasContact, submittedAt, updatedAt, expiresAt, history]
+      properties:
+        id: { type: string }
+        countryCode: { type: string }
+        subnationalUnit: { type: string }
+        status: { $ref: '#/components/schemas/ApplicationStatus' }
+        residenceSince: { type: string }
+        intentToReside: { type: boolean }
+        residenceMode: { type: string }
+        address:
+          $ref: '#/components/schemas/ResidenceAddress'
+        hasContact: { type: boolean, description: Whether the applicant left a contact number. }
+        submittedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        residentId: { type: string, description: Set on approval. }
+        refusalReference: { type: string, description: Set on rejection. }
+        history:
+          type: array
+          items:
+            type: object
+            required: [status, by, at]
+            properties:
+              status: { $ref: '#/components/schemas/ApplicationStatus' }
+              by: { type: string, description: "`applicant`, an operator, or `system` for expiry." }
+              at: { type: string, format: date-time }
+              note: { type: string }
+    ApproveApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [identifiers]
+      properties:
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: The identifier, presented again by the applicant, plus any proof the source needs.
+        challengeRef: { type: string, maxLength: 256 }
+        binding:
+          $ref: '#/components/schemas/ApplicantBinding'
+        residenceEvidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResidenceEvidence'
+        proofOfResidence: { type: string, maxLength: 64 }
+        holderId: { type: string, maxLength: 128 }
+        offline: { type: boolean }
+    ApplicationRejected:
+      type: object
+      required: [status, application, reason]
+      properties:
+        status: { type: string, enum: [rejected] }
+        application: { $ref: '#/components/schemas/EnrolmentApplication' }
+        reason: { type: string }
+        reference: { type: string, description: The refusal reference the applicant contests it with. }
+        appealPath: { type: string }
+    ApproveApplicationResult:
+      oneOf:
+        - type: object
+          required: [status, application, residentId, credentialJwt]
+          properties:
+            status: { type: string, enum: [approved] }
+            application: { $ref: '#/components/schemas/EnrolmentApplication' }
+            residentId: { type: string }
+            credentialJwt: { type: string }
+        - type: object
+          required: [status, application, residentId]
+          properties:
+            status: { type: string, enum: [already_enrolled] }
+            application: { $ref: '#/components/schemas/EnrolmentApplication' }
+            residentId: { type: string }
+        - $ref: '#/components/schemas/ApplicationRejected'
+        - type: object
+          required: [status, challenge]
+          properties:
+            status: { type: string, enum: [challenge] }
+            challenge:
+              type: object
+              required: [type, channel, challengeRef]
+              properties:
+                type: { type: string }
+                channel: { type: string }
+                challengeRef: { type: string }
     # ---- self-enrolment (ADR-0019) ---------------------------------------------------------
     SelfEnrolmentStartRequest:
       type: object

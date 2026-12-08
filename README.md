@@ -361,6 +361,8 @@ flowchart TD
   C[Resident] -->|enrols through| OP[Registrar  authenticated operator]
   OP -->|POST /residency/issue| R[Residency Service]
   C -. self-enrols, only where the jurisdiction enables it .-> R
+  C -. applies, where enabled .-> APP[(Application  claims only)]
+  APP -->|registrar approves, applicant present| OP
   R -->|resolve jurisdiction config| CFG[(Country YAML)]
   R -->|verify| F[Foundational Source Layer]
   F --> A1[REST/JSON adapter]
@@ -407,6 +409,7 @@ This repository is the generic public infrastructure, not a single-country app:
 | Identity Verification API | `POST /identity/verify`, `POST /identity/challenge` |
 | Residency Verification API | `POST /residency/verify`, `GET /residency/{id}` |
 | Self-enrolment (off by default) | `POST /enrolment/self/start`, `POST /enrolment/self/complete`; enabled per jurisdiction with `enrolment.selfService` |
+| Enrolment applications (off by default; on in the Nigeria profile) | a resident applies at `POST /enrolment/applications`, a registrar decides at `/enrolment/applications/{id}/approve`; enabled with `enrolment.applications` |
 | State SSO | OpenID Connect provider at `/oidc`, sector clients configured in YAML |
 | Consent Framework | first-class revocable records + signed receipts, `/consent/*` |
 | Audit Framework | tamper-evident hash-chained log, `/audit`, `/audit/verify` |
@@ -536,6 +539,19 @@ This repository is the generic public infrastructure, not a single-country app:
   where an affected person obtains human review, or it refuses to start**: NDPA 2023 s.37, GDPR
   Article 22 and Convention 108+ all require human intervention, the right to be heard, and a
   reviewer able to reach a different answer. Refusals record which of the two decided them.
+- **A resident can start their own enrolment; an officer still has to finish it.** With
+  `enrolment.applications.enabled` — on in the shipped Nigeria profile — a person submits
+  what they would otherwise have told an operator at a desk and is given a reference. The
+  identity source is not asked anything at that point: the application holds the
+  applicant's claims and the identifier only as a keyed hash. A registrar then meets them,
+  opens the application by its reference, and enrols them through the same engine and
+  policy as a desk enrolment, as its decider. This shortens enrolment and takes the officer
+  to the resident; it does **not** make enrolment remote, and nothing is issued until an
+  officer has met the applicant. Officers are not assigned to wards: any registrar may decide
+  any application. An applicant is told the outcome by message only under
+  `contactDirectory.mode: encrypted` with a messaging provider configured. The Nigeria
+  profile's `credential.appealPath` is a **placeholder to be replaced** before go-live.
+  `npm run smoke:applications` asserts the rest.
 - **A resident can enrol themselves only where a jurisdiction enables it, and only on narrow
   terms.** `enrolment.selfService.enabled` is off by default, and a deployment that leaves it
   off exposes no self-service route. Switching it on is **refused at start-up** unless

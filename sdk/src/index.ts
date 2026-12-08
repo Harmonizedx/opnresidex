@@ -310,6 +310,71 @@ export class OpenResidencyClient {
     return this.request('post', '/enrolment/self/complete', { body, auth: 'none' });
   }
 
+  // ---- enrolment applications ----
+  /** Submit an application for somebody. No credential is sent. 404 where not enabled. */
+  submitApplication(body: RequestBody<Operation<'post', '/enrolment/applications'>>) {
+    return this.request('post', '/enrolment/applications', { body, auth: 'none' });
+  }
+  /** What the holder of a reference may know: the status, and when it last changed. */
+  applicationStatus(countryCode: string, reference: string) {
+    return this.request('post', '/enrolment/applications/status', {
+      body: { countryCode, reference },
+      auth: 'none',
+    });
+  }
+  withdrawApplication(countryCode: string, reference: string) {
+    return this.request('post', '/enrolment/applications/withdraw', {
+      body: { countryCode, reference },
+      auth: 'none',
+    });
+  }
+  /** Operator action: needs the `registrar` role. The queue, oldest first. */
+  applications(query: QueryParams<Operation<'get', '/enrolment/applications'>> = {}) {
+    return this.request('get', '/enrolment/applications', { query, auth: 'operator' });
+  }
+  /** Operator action: needs the `registrar` role. */
+  findApplication(countryCode: string, reference: string) {
+    return this.request('post', '/enrolment/applications/find', {
+      body: { countryCode, reference },
+      auth: 'operator',
+    });
+  }
+  /** Operator action: needs the `registrar` role. */
+  application(id: string) {
+    return this.request('get', '/enrolment/applications/{id}', { path: { id }, auth: 'operator' });
+  }
+  /** Operator action: needs the `registrar` role. */
+  reviewApplication(id: string) {
+    return this.request('post', '/enrolment/applications/{id}/review', { path: { id }, auth: 'operator' });
+  }
+  /** Operator action: needs the `registrar` role. */
+  requestApplicationEvidence(id: string, note: string) {
+    return this.request('post', '/enrolment/applications/{id}/request-evidence', {
+      path: { id },
+      body: { note },
+      auth: 'operator',
+    });
+  }
+  /** Operator action: needs the `registrar` role. The officer's part of a desk enrolment. */
+  approveApplication(
+    id: string,
+    body: RequestBody<Operation<'post', '/enrolment/applications/{id}/approve'>>,
+  ) {
+    return this.request('post', '/enrolment/applications/{id}/approve', {
+      path: { id },
+      body,
+      auth: 'operator',
+    });
+  }
+  /** Operator action: needs the `registrar` role. */
+  rejectApplication(id: string, reason: string) {
+    return this.request('post', '/enrolment/applications/{id}/reject', {
+      path: { id },
+      body: { reason },
+      auth: 'operator',
+    });
+  }
+
   // ---- residency ----
   countries() {
     return this.send('get', '/residency/countries', { auth: 'none' }) as Promise<

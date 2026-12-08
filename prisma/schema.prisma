@@ -695,3 +695,45 @@ model SelfEnrolmentAttempt {
   // Swept by age, once an attempt is too old to count.
   @@index([at])
 }
+
+// What a resident asked for, before an officer decided (ADR-0021).
+//
+// Kept apart from `Resident` on purpose: the register holds decisions, and this holds
+// requests. An application is not a person on the register, it does not occupy a
+// `subjectRef`, and one that is abandoned leaves no row there.
+//
+// It holds claims, and nothing from the identity source: no name, no date of birth, and the
+// identifier only as a hash keyed with the deployment pepper. The reference the applicant
+// carries is kept as its SHA-256. A decided application is never deleted -- it is the record
+// that the person applied.
+model EnrolmentApplication {
+  id                String    @id
+  referenceHash     String    @unique
+  identifierHash    String
+  countryCode       String
+  subnationalUnit   String
+  status            String
+  residenceSince    String?
+  intentToReside    Boolean?
+  residenceMode     String?
+  address           Json?
+  contactHash       String?
+  contactCiphertext String?
+  submittedAt       DateTime
+  updatedAt         DateTime
+  expiresAt         DateTime
+  residentId        String?
+  refusalReference  String?
+  // Every transition: who, when, what they said. Appended, never rewritten.
+  history           Json
+  // Held while an approval's enrolment runs, so a second officer cannot start another for
+  // the same application. Lapses at `lockedUntil`; cleared by every transition.
+  lockToken         String?
+  lockedUntil       DateTime?
+
+  // The queue: by state and unit, oldest first.
+  @@index([status, subnationalUnit, submittedAt])
+  // The expiry sweep and the ceiling on open applications.
+  @@index([status, expiresAt])
+  @@index([identifierHash])
+}

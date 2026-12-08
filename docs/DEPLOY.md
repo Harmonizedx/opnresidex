@@ -209,7 +209,7 @@ deliberately absent from the Service.
 | `openresidency_http_request_duration_seconds` (histogram; `method`, `route`, `status`) | Is the service taking requests, and how slowly |
 | `openresidency_issuance_total` (`status`, `reason`, `unit`) | Are enrolments being issued or refused, for what class of reason, in which declared unit |
 | `openresidency_foundational_verification_total` / `_duration_seconds` (`provider`, `outcome`) | Is the national ID source answering, and how fast |
-| `openresidency_background_job_last_success_timestamp_seconds` (`job`) | Are audit checkpoints, peer status syncs, OIDC sweeps and the self-enrolment sweep still running |
+| `openresidency_background_job_last_success_timestamp_seconds` (`job`) | Are audit checkpoints, peer status syncs, OIDC sweeps, the self-enrolment sweep and application expiry still running |
 | `process_*`, `nodejs_*` | The runtime |
 
 Every label value is drawn from a bounded set: route patterns, declared unit codes (or
@@ -239,6 +239,16 @@ Revisit when a second service exists.
 ## Production checklist
 
 - Strong `SUBJECT_PEPPER`, `OIDC_COOKIE_SECRET`, `ADMIN_API_KEY`.
+- If a jurisdiction enables applications (`enrolment.applications.enabled`, on in the shipped
+  Nigeria profile), anybody can submit one without a credential. Before go-live: replace
+  the placeholder `credential.appealPath`, which is printed on every refusal; set
+  `TRUSTED_PROXY_HOPS` correctly, because the applicant routes are limited per client
+  address (`APPLICATION_RATE_LIMIT_PER_MINUTE`, default 10); and decide how applicants are
+  told the outcome. A contact number left on an application is used only under
+  `contactDirectory.mode: encrypted` with a messaging provider configured; otherwise
+  applicants learn the outcome from the officer or the status route. Applications nobody
+  acts on are marked expired every `APPLICATION_EXPIRY_INTERVAL_SECONDS` (default 3600; 0
+  disables it for deployments that sweep from cron).
 - If a jurisdiction enables self-enrolment (`enrolment.selfService.enabled`), it adds the
   only routes that create a residency with no operator credential. Before switching it on:
   set `TRUSTED_PROXY_HOPS` correctly, because those routes are limited per client address

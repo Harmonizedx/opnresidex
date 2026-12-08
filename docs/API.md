@@ -293,6 +293,69 @@ What to build against:
 
 With the SDK: `client.startSelfEnrolment(body)` and `client.completeSelfEnrolment(body)`.
 
+## Enrolment applications
+
+A resident applies; an officer decides. **Off unless the jurisdiction declares
+`enrolment.applications.enabled`**; where it is off, every route below answers 404. The
+shipped Nigeria profile enables it.
+
+The applicant enters what they would otherwise have told an operator at a desk, and is given
+a reference. An officer holding the `registrar` role then meets them, at a desk or in the
+ward, finds the application by that reference, and enrols them exactly as at a desk. The
+identity source is not asked anything until the officer approves.
+
+**The applicant's routes take no credential:**
+
+- `POST /enrolment/applications` — `{ countryCode, subnationalUnit, identifiers }`, and
+  optionally `residenceSince`, `intentToReside`, `residenceMode`, `address` and `phone`.
+  Answers 201 with `{ reference, status: "SUBMITTED", expiresAt }`. The reference
+  (`APP-XXXX-XXXX-XXXX-XXXX-XXXX`) is returned once; case and dashes are not significant.
+- `POST /enrolment/applications/status` — `{ countryCode, reference }`. Answers
+  `{ status, updatedAt }` and nothing else. A reference that was never issued is answered as
+  an expired application is.
+- `POST /enrolment/applications/withdraw` — `{ countryCode, reference }`.
+
+**The officer's routes need the `registrar` role:**
+
+- `GET /enrolment/applications?countryCode=&status=&subnationalUnit=&limit=&offset=` — the
+  queue, oldest first.
+- `POST /enrolment/applications/find` — `{ countryCode, reference }`: the application of the
+  person in front of the officer.
+- `GET /enrolment/applications/{id}`
+- `POST /enrolment/applications/{id}/review` — moves it to `UNDER_REVIEW`.
+- `POST /enrolment/applications/{id}/request-evidence` — `{ note }`; moves it to
+  `EVIDENCE_PENDING` and tells the applicant, where they left a number this deployment holds.
+- `POST /enrolment/applications/{id}/approve` — the officer's part of a desk enrolment:
+  `{ identifiers, binding, residenceEvidence }` and optionally `challengeRef`,
+  `proofOfResidence`, `holderId`, `offline`. The claims come from the application.
+- `POST /enrolment/applications/{id}/reject` — `{ reason }`, an `UPPER_SNAKE` code.
+
+What to build against:
+
+- **States:** `SUBMITTED → UNDER_REVIEW → APPROVED | REJECTED`, with `EVIDENCE_PENDING`
+  between, and `WITHDRAWN` or `EXPIRED` from any open state. A decided application cannot be
+  decided again.
+- **The identifier is presented twice.** The application holds only a keyed hash of it. At
+  approval the applicant presents it again, and an identifier that is not the one the
+  application was made for is a 409 `IDENTIFIER_DOES_NOT_MATCH_APPLICATION`.
+- **Approval answers 200 with a `status`:** `approved` (with `residentId` and
+  `credentialJwt`), `already_enrolled`, `rejected` (the policy refused: carries `reason`,
+  the refusal `reference` and `appealPath`), or `challenge` where the identity source needs
+  another factor first.
+- **Only one approval of an application runs at a time.** A second, while the first is in
+  progress or after it, is a 409 and changes nothing.
+- **A submission carrying `binding`, `residenceEvidence`, `proofOfResidence` or `decidedBy`
+  is a 400.** Those are the officer's, on the approval route.
+- **What an officer is shown** holds the applicant's claims and no identifier, no reference
+  and no contact number, only whether one was left.
+- The applicant routes are limited per client address, `APPLICATION_RATE_LIMIT_PER_MINUTE`
+  (default 10), and submissions per identifier per day
+  (`enrolment.applications.attemptsPerIdentifierPerDay`, default 3).
+
+With the SDK: `submitApplication`, `applicationStatus`, `withdrawApplication`,
+`applications`, `findApplication`, `application`, `reviewApplication`,
+`requestApplicationEvidence`, `approveApplication`, `rejectApplication`.
+
 ## Wallet issuance: OpenID4VCI
 
 An enrolment desk creates an offer; the resident's wallet redeems it. Only the offer needs an

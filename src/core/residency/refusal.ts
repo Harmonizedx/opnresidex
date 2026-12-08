@@ -144,8 +144,19 @@ export class InMemoryRefusalStore implements RefusalStore {
 const REFERENCE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 export function generateRefusalReference(randomBytes: (n: number) => Uint8Array): string {
+  return generateTranscribableReference('REF', randomBytes);
+}
+
+/**
+ * The same construction under another prefix, for anything else a person has to carry and
+ * read back: an application reference is shown to an officer in a ward, on paper or aloud.
+ */
+export function generateTranscribableReference(
+  prefix: string,
+  randomBytes: (n: number) => Uint8Array,
+): string {
   const bytes = randomBytes(20);
   let out = '';
   for (const b of bytes) out += REFERENCE_ALPHABET[b % REFERENCE_ALPHABET.length];
-  return `REF-${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}-${out.slice(16, 20)}`;
+  return `${prefix}-${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}-${out.slice(16, 20)}`;
 }

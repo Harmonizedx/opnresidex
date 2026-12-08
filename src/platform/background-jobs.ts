@@ -30,6 +30,8 @@ export interface BackgroundJobDeps {
   sweepArrivalNotices: () => Promise<unknown>;
   /** Returns the number of rows removed. A no-op where self-enrolment is not enabled. */
   purgeSelfEnrolment: () => Promise<number>;
+  /** Returns how many applications were marked EXPIRED. A no-op where they are not enabled. */
+  expireApplications: () => Promise<number>;
 }
 
 export class BackgroundJobs {
@@ -39,6 +41,7 @@ export class BackgroundJobs {
   private arrivalNoticeTimer?: NodeJS.Timeout;
   private auditCheckpointTimer?: NodeJS.Timeout;
   private selfEnrolmentTimer?: NodeJS.Timeout;
+  private applicationTimer?: NodeJS.Timeout;
 
   constructor(private deps: BackgroundJobDeps) {}
 
@@ -49,6 +52,7 @@ export class BackgroundJobs {
     this.startOidcPurge();
     this.startArrivalNoticeSweep();
     this.startSelfEnrolmentPurge();
+    this.startApplicationExpiry();
   }
 
   /** Stop every job. Safe to call when none were started. */
@@ -59,6 +63,7 @@ export class BackgroundJobs {
       this.auditCheckpointTimer,
       this.arrivalNoticeTimer,
       this.selfEnrolmentTimer,
+      this.applicationTimer,
     ]) {
       if (t) clearInterval(t);
     }
@@ -185,5 +190,28 @@ export class BackgroundJobs {
         .catch((e) => this.log.warn(`Self-enrolment: sweep failed: ${(e as Error).message}`));
     }, seconds * 1000);
     this.selfEnrolmentTimer.unref?.();
+  }
+
+  /**
+   * Mark applications nobody acted on within the jurisdiction's period as EXPIRED.
+   *
+   * Correctness does not depend on this running: an application past its expiry already
+   * reads EXPIRED and cannot be approved. What the sweep does is make the stored state say
+   * so, which is what the queue and its counts are read from.
+   * `APPLICATION_EXPIRY_INTERVAL_SECONDS=0` disables it for deployments that sweep from cron.
+   */
+  private startApplicationExpiry(): void {
+    const seconds = Number(process.env.APPLICATION_EXPIRY_INTERVAL_SECONDS ?? 3600);
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    this.applicationTimer = setInterval(() => {
+      void this.deps
+        .expireApplications()
+        .then((n) => {
+          recordJobSuccess('application_expiry');
+          if (n > 0) this.log.log(`Applications: marked ${n} as expired`);
+        })
+        .catch((e) => this.log.warn(`Applications: expiry sweep failed: ${(e as Error).message}`));
+    }, seconds * 1000);
+    this.applicationTimer.unref?.();
   }
 }
