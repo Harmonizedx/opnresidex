@@ -189,8 +189,11 @@ export function parseXml(
     }
     const name = norm(rawName);
     if (closing) {
-      const node = stack.pop();
-      if (!node || stack.length === 0) continue; // unbalanced close: ignore
+      // An unbalanced close is ignored, and that has to mean the root stays where it is.
+      // Popping first and checking afterwards removed the root on a stray `</x>`, and the
+      // next piece of text or markup then had nothing to attach to and threw a TypeError.
+      if (stack.length <= 1) continue;
+      const node = stack.pop() as Node;
       addChild(stack[stack.length - 1].children, name, finalize(node));
     } else {
       const node: Node = { children: {}, text: '' };

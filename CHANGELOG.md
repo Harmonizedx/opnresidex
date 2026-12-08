@@ -107,6 +107,13 @@ cancelled the sign-in"` in place of "Citizen aborted the flow"; the `error` code
 
 ### Fixed
 
+**The XML reader no longer crashes on a stray closing tag.** A response from a foundational
+source with an unbalanced `</x>` removed the document root, and the next piece of text raised
+a `TypeError`. The adapter caught it and the verification failed closed, so nothing was
+issued on bad input, but the failure was a crash and not a parse result. The reader now
+ignores the stray tag, as its own comment always said it did. Found by the property-based
+tests below.
+
 **Findings from code scanning.**
 
 - Resident IDs are drawn uniformly. Each character was a random byte reduced modulo the
@@ -144,6 +151,11 @@ cancelled the sign-in"` in place of "Citizen aborted the flow"; the `error` code
   development only). `SECURITY.md` records the override and when to remove it.
 
 ### Added
+
+**Property-based tests for the code that reads input it did not write.** `npm run
+smoke:properties` generates inputs for the XML and CSV readers, resident IDs in every format a
+jurisdiction can configure, and the QR payload, and searches for one that breaks a stated
+property; a failure prints a seed that replays it. Part of `npm test` and of CI.
 
 **Arrival notices between federated jurisdictions, under a declared exclusivity rule.** When a
 person presents a peer's residency credential here and is registered here, the peer is told

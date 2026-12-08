@@ -240,6 +240,11 @@ jobs:
       - name: Self-enrolment (no applicant-supplied evidence, no oracle, start-up refusals)
         run: npm run smoke:self-enrolment
 
+      # Generated inputs, not chosen ones: the XML and CSV readers, resident IDs in every
+      # configurable format, and the QR payload. A failure prints a seed that replays it.
+      - name: Property-based tests (parsers and identifiers, generated inputs)
+        run: npm run smoke:properties
+
       # Applications are taken from anybody, so this gates the two things that make that
       # safe: a submission asks the identity source nothing and stores no identifier, and an
       # approval is the ordinary enrolment with an officer as its decider. It also loads the

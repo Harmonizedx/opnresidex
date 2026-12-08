@@ -96,6 +96,15 @@ async function main(): Promise<void> {
   check('entities decode', ent.r.v === 'a & b < c');
   const nons = parseXml('<ns2:Body>keep:me</ns2:Body>', { stripNamespaces: false }) as any;
   check('stripNamespaces:false keeps the prefixed element name', nons['ns2:Body'] === 'keep:me');
+  // Found by the property suite: a stray closing tag removed the root, and whatever came
+  // next had nothing to attach to. Malformed input is read as far as it can be, not thrown on.
+  let strayClose: unknown;
+  try {
+    strayClose = parseXml('</a/>=');
+  } catch (e) {
+    strayClose = e;
+  }
+  check('a stray closing tag does not crash the reader', !(strayClose instanceof Error));
   // Deleting the inner comment assembles a new opener from what is left around it, so one
   // pass would leave `<!-- <smuggled>…` for the tag scanner to read as an element.
   const nested = parseXml('<r><!-<!-- a -->- <smuggled>x</smuggled> --><v>ok</v></r>') as any;
