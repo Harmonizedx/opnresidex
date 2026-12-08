@@ -24,6 +24,7 @@ import {
 import { buildDidWebDocument } from '../core/credentials/did';
 import { ResidencyService } from '../core/residency/residency-service';
 import { SelfEnrolmentService } from '../core/enrolment/self-enrolment';
+import { ApplicationService, EnrolmentApplication } from '../core/enrolment/application';
 import { ArrivalNoticeService } from '../core/residency/arrival-notice';
 import { Oid4vciService } from '../core/oid4vci/oid4vci-service';
 import { Oid4vpService } from '../core/oid4vp/oid4vp-service';
@@ -55,6 +56,7 @@ import {
   PrismaOidcStore,
   PrismaRefusalStore,
   PrismaSelfEnrolmentStore,
+  PrismaApplicationStore,
   PrismaIdentityLinkStore,
   PrismaOtpStore,
   PrismaOperatorStore,
@@ -70,7 +72,7 @@ import {
 import { tokenizeSubject } from '../core/foundational/util';
 import { IdentityLinkRegistry } from '../core/identity/identity-link';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { encryptContact } from '../core/messaging/contact-directory';
+import { decryptContact, encryptContact } from '../core/messaging/contact-directory';
 import axios from 'axios';
 import { PRODUCT_NAME } from '../core/kernel/product';
 
@@ -98,6 +100,7 @@ export class PlatformService implements OnModuleDestroy {
   private verifier!: VcVerifier;
   private residency!: ResidencyService;
   private selfEnrolment!: SelfEnrolmentService;
+  private applications!: ApplicationService;
   private arrivalNotices!: ArrivalNoticeService;
   private oid4vci!: Oid4vciService;
   private oid4vp!: Oid4vpService;
@@ -137,6 +140,7 @@ export class PlatformService implements OnModuleDestroy {
     private arrivalNoticeStore: PrismaArrivalNoticeStore,
     private breachStore: PrismaBreachStore,
     private selfEnrolmentStore: PrismaSelfEnrolmentStore,
+    private applicationStore: PrismaApplicationStore,
   ) {}
 
   private initialized = false;
@@ -201,6 +205,15 @@ export class PlatformService implements OnModuleDestroy {
     // Self-enrolment (ADR-0019). Always constructed, and inert unless a jurisdiction enables
     // it: the service refuses a config that has not, and the routes answer 404 for one.
     this.selfEnrolment = new SelfEnrolmentService(this.residency, this.selfEnrolmentStore, pepper);
+    // Applications (ADR-0021). Inert unless a jurisdiction enables them, like the above. The
+    // per-identifier attempt count shares self-enrolment's table: the hashes are scoped by
+    // route, so neither can be used as a lookup key into the other.
+    this.applications = new ApplicationService(
+      this.residency,
+      this.applicationStore,
+      this.selfEnrolmentStore,
+      pepper,
+    );
 
     // OpenID4VCI: the standards-based issuance path that lets a citizen's own wallet
     // pull a credential bound to a key on their device.
@@ -392,9 +405,17 @@ export class PlatformService implements OnModuleDestroy {
       federatedPeers: () => this.federatedPeers,
       syncFederatedStatusLists: () => this.syncFederatedStatusLists(),
       sweepArrivalNotices: () => this.sweepArrivalNotices(),
+      // Attempts are counted in the same table for both routes, so either being enabled is
+      // a reason to sweep it.
       purgeSelfEnrolment: () =>
-        this.listConfigs().some((c) => SelfEnrolmentService.enabledFor(c))
+        this.listConfigs().some(
+          (c) => SelfEnrolmentService.enabledFor(c) || ApplicationService.enabledFor(c),
+        )
           ? this.selfEnrolment.purge()
+          : Promise.resolve(0),
+      expireApplications: () =>
+        this.listConfigs().some((c) => ApplicationService.enabledFor(c))
+          ? this.applications.expire()
           : Promise.resolve(0),
     });
     this.jobs.start();
@@ -552,6 +573,43 @@ export class PlatformService implements OnModuleDestroy {
   }
   getSelfEnrolment(): SelfEnrolmentService {
     return this.selfEnrolment;
+  }
+  getApplications(): ApplicationService {
+    return this.applications;
+  }
+
+  /**
+   * What to keep of a number an APPLICANT gave, under this deployment's contact policy.
+   *
+   * The same rule as for a resident: always the hash, and the number itself only under
+   * `contactDirectory.mode: encrypted`, where this deployment is the one that has to send
+   * the message. Returns undefined for a number that is not E.164 -- keep nothing rather
+   * than guess -- and never throws.
+   */
+  applicantContact(phone: string | undefined): { hash: string; ciphertext?: string } | undefined {
+    const e164 = (phone ?? '').trim();
+    if (!/^\+[1-9]\d{6,14}$/.test(e164)) return undefined;
+    const contact: { hash: string; ciphertext?: string } = {
+      hash: createHash('sha256').update(e164).digest('hex'),
+    };
+    if (this.contactDirectoryMode() === 'encrypted') {
+      try {
+        contact.ciphertext = encryptContact(e164);
+      } catch {
+        // No encryption key: the application is still taken, it simply cannot be notified.
+      }
+    }
+    return contact;
+  }
+
+  /**
+   * Tell an applicant what happened to their application, where they left a number and
+   * this deployment holds it. States the status and nothing about the person. Never throws.
+   */
+  async notifyApplicant(application: EnrolmentApplication, body: string): Promise<boolean> {
+    if (!application.contactCiphertext) return false;
+    const to = decryptContact(application.contactCiphertext);
+    return to ? this.msg.notifyNumber(to, body) : false;
   }
   getOid4vci(): Oid4vciService {
     return this.oid4vci;

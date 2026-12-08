@@ -72,6 +72,14 @@ export type AuditAction =
   // start carries no target: until ownership is proved there is nobody to attribute it to.
   | 'enrolment.self.start'
   | 'enrolment.self.complete'
+  // A resident applied, and an officer acted on it (ADR-0021). The submission's actor is the
+  // applicant and it names nobody; every later step names the officer who took it.
+  | 'enrolment.application.submit'
+  | 'enrolment.application.withdraw'
+  | 'enrolment.application.read'
+  | 'enrolment.application.review'
+  | 'enrolment.application.approve'
+  | 'enrolment.application.reject'
   // A resident enrolled a WebAuthn passkey (authorized by an existing factor).
   | 'webauthn.register'
   | 'admin.read'

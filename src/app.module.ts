@@ -18,6 +18,7 @@ import { MetaModule } from './meta/meta.module';
 import { OperatorModule } from './operator/operator.module';
 import { UpstreamModule } from './upstream/upstream.module';
 import { SelfEnrolmentModule } from './self-enrolment/self-enrolment.module';
+import { ApplicationsModule } from './applications/applications.module';
 import { CallerThrottlerGuard } from './common/caller-throttler.guard';
 import { AssuranceModule } from './assurance/assurance.module';
 import { FederationModule } from './federation/federation.module';
@@ -48,6 +49,7 @@ import { ObservabilityModule } from './observability/observability.module';
     FederationModule,
     UpstreamModule,
     SelfEnrolmentModule,
+    ApplicationsModule,
     ObservabilityModule,
   ],
   providers: [

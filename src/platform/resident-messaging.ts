@@ -143,6 +143,24 @@ export class ResidentMessaging {
     }
   }
 
+  /**
+   * Send a notification to a number this deployment was GIVEN, for somebody who is not a
+   * resident yet and so is not in the contact directory: an applicant (ADR-0021).
+   *
+   * Only reachable where the deployment holds the number itself. Returns false, and sends
+   * nothing, when messaging is not configured.
+   */
+  async notifyNumber(to: string, body: string): Promise<boolean> {
+    if (!this.messaging) return false;
+    try {
+      await this.messaging.send({ to, body, kind: 'notification' });
+      return true;
+    } catch (e) {
+      this.log.warn(`Notification to an applicant failed: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
   messagingConfigured(): boolean {
     return !!this.messaging;
   }
