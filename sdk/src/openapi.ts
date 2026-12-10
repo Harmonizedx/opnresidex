@@ -6802,6 +6802,10 @@ export interface components {
              * @enum {string}
              */
             residenceMode?: "dwelling" | "reference_address" | "no_fixed_abode";
+            /** @description The address claimed. Required where the jurisdiction anchors residency on addresses (`residence.anchor: address`), ignored where it anchors on units. */
+            address?: components["schemas"]["ResidenceAddress"];
+            /** @description Ask the jurisdiction's address authorities about this applicant. May be an empty object. Absent, an authority is asked only when the evidence otherwise gathered leaves a required policy short of its level. */
+            addressVerification?: components["schemas"]["AddressCheck"];
             /** @description The applicant's contact number. Only an E.164 value (`+` followed by 7-15 digits) is kept; anything else passes validation and is silently discarded. Stored as a hash for USSD matching, and as ciphertext only under `contactDirectory.mode: encrypted`. Never written to the credential, the audit log or any response. */
             phone?: string;
             offline?: boolean;
@@ -6816,6 +6820,8 @@ export interface components {
             credentialJwt?: string;
             /** @description On `issued` and `exists`. The persisted record, returned to the registrar who supplied the data. */
             record?: components["schemas"]["ResidentRecord"];
+            /** @description On `issued` and `rejected`, when an address authority was asked while deciding. */
+            addressChecks?: components["schemas"]["AddressCheckRecord"][];
             /** @description On `challenge`: the second factor the provider needs before it will answer. */
             challenge?: {
                 /** @description Typed as a plain string; providers report `otp`, `biometric` or `push`. */
@@ -7463,6 +7469,8 @@ export interface components {
             residenceSince?: string;
             intentToReside?: boolean;
             address?: components["schemas"]["ResidenceAddress"];
+            /** @description A reference and a location capture for the jurisdiction's address authority. Samples, never evidence: what counts is the authority's answer, and only for the methods the jurisdiction listed under `enrolment.selfService.addressVerification.accepts`. */
+            addressVerification?: components["schemas"]["AddressCheck"];
             phone?: string;
         };
         SelfEnrolmentOutcome: {
@@ -7558,10 +7566,37 @@ export interface components {
             /** @description The administrative unit this address sits within. */
             adminUnit?: string;
         };
+        /** @description A location capture. A sample: forwarded to the jurisdiction's address authority and stored nowhere, including the audit log. */
+        LocationSample: {
+            latitude: number;
+            longitude: number;
+            accuracyMeters?: number;
+            /** Format: date-time */
+            capturedAt?: string;
+        };
+        /** @description What a channel may hand an address authority: a reference and a sample. There is no verdict, method or level here; the answer is the authority's. */
+        AddressCheck: {
+            /** @description The authority's own reference for an observation or capture it already holds. */
+            reference?: string;
+            location?: components["schemas"]["LocationSample"];
+        };
+        /** @description One question put to an address authority while deciding. Carries no location. */
+        AddressCheckRecord: {
+            /** @description The authority's name. */
+            authority: string;
+            /** @enum {string} */
+            kind: "address_register_match" | "observed_presence" | "geospatial_match";
+            matched: boolean;
+            /** @description Set when not matched: `NO_MATCH`, `INPUT_MISSING`, `TIMEOUT`, `SERVICE_UNAVAILABLE` or `HTTP_<status>`. */
+            reason?: string;
+        };
         /** @description One piece of proof-of-residence evidence supplied at enrolment. */
         ResidenceEvidence: {
-            /** @enum {string} */
-            method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match";
+            /**
+             * @description `address_register_match` and `observed_presence` mean an outside address authority answered. Evidence of either method supplied in a request is discarded; only the jurisdiction's configured authority produces them.
+             * @enum {string}
+             */
+            method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
             /** @description The subnational unit code this evidence points at, after reconciliation to the deployment's taxonomy. */
             adminUnit?: string;
             /** @description The raw locality string reported, kept for audit. */
@@ -7608,7 +7643,7 @@ export interface components {
                 /** @enum {string} */
                 assuranceLevel: "RAL0" | "RAL1" | "RAL2" | "RAL3";
                 /** @enum {string} */
-                method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match";
+                method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
                 unit?: string;
                 address?: components["schemas"]["ResidenceAddress"];
                 asOf?: string;
@@ -7629,6 +7664,15 @@ export interface components {
                 attesterType?: "ward_officer" | "registrar" | "traditional_ruler" | "ward_councillor" | "religious_leader" | "camp_manager" | "landlord_or_host" | "employer" | "institution" | "other";
                 /** @description Whether the applicant declared an intention to reside. */
                 intentDeclared?: boolean;
+                /** @description The outside address authority that answered, when residence rests on one. Never carried into the credential. */
+                source?: string;
+                /** @description That authority's reference for its answer. Destroyed by erasure. */
+                ref?: string;
+                /**
+                 * @description The method of the second piece of evidence, when a corroboration rule raised the level.
+                 * @enum {string}
+                 */
+                corroboratedBy?: "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
             };
             provisional: boolean;
             /** @description Absent on rows written before the lifecycle existed; always present on new records. */

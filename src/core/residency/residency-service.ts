@@ -73,7 +73,16 @@ import {
   ResidenceMode,
   ResidenceAssuranceLevel,
   ResidenceEvidenceMethod,
+  AUTHORITY_ONLY_METHODS,
+  DEFAULT_METHOD_CEILING,
+  RESIDENCE_LEVEL_RANK,
 } from '../proofing/residence';
+import {
+  AddressAuthority,
+  AddressCheckInput,
+  AddressVerdictKind,
+  evidenceFromVerdict,
+} from '../proofing/address-authority';
 
 /**
  * What a deployment that has declared no appeal path publishes.
@@ -175,6 +184,20 @@ export interface IssueResidencyRequest {
   intentToReside?: boolean;
   residenceMode?: ResidenceMode;
   /**
+   * Ask the jurisdiction's address authorities about this applicant (ADR-0022).
+   *
+   * Present, it asks: the object may be empty, or carry the authority's own `reference` for an
+   * observation it already holds, or a `location` capture. These are samples and references,
+   * never evidence -- the evidence is whatever the authority answers -- which is why this
+   * field, unlike `residenceEvidence`, is accepted on the self-service channel too. A
+   * location is forwarded to the authority and kept nowhere.
+   *
+   * Absent, an authority is still asked when the evidence otherwise gathered leaves a
+   * required policy short of its level, and not otherwise: a check is a disclosure to a
+   * third party and often a charge.
+   */
+  addressVerification?: AddressCheckInput;
+  /**
    * Who took the enrolment decision, for ORCS §4.3 decision provenance. An operator id from
    * the authenticated enrolment context; defaults to a generic marker rather than inventing
    * an actor, so a record never names somebody who did not decide it.
@@ -202,8 +225,27 @@ export interface IssueResidencyRequest {
   channel?: 'self_service';
 }
 
+/**
+ * One question put to an address authority while deciding, for the audit trail. Asking is a
+ * disclosure to a third party, so it is recorded whether or not the answer counted. Carries
+ * no location and nothing the authority said beyond yes or no.
+ */
+export interface AddressCheckRecord {
+  authority: string;
+  kind: AddressVerdictKind;
+  matched: boolean;
+  reason?: string;
+}
+
 export type IssueResidencyResult =
-  | { status: 'issued'; residentId: string; credentialJwt: string; record: ResidentRecord }
+  | {
+      status: 'issued';
+      residentId: string;
+      credentialJwt: string;
+      record: ResidentRecord;
+      /** The address authorities asked, when any were. */
+      addressChecks?: AddressCheckRecord[];
+    }
   | { status: 'exists'; residentId: string; record: ResidentRecord }
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
   | {
@@ -221,6 +263,8 @@ export type IssueResidencyResult =
        * caller is told nothing that distinguishes one refusal from another.
        */
       ownerAuthenticated?: boolean;
+      /** The address authorities asked before this refusal, when any were. */
+      addressChecks?: AddressCheckRecord[];
     };
 
 /**
@@ -262,6 +306,13 @@ export class ResidencyService {
      * first_delivery`, those records are what move a credential from ISSUED to ACTIVE.
      */
     private deliveries?: DeliveryStore,
+    /**
+     * The address authorities a jurisdiction declared (ADR-0022). Optional for the same
+     * additive reason: without it no authority is ever asked, which is what every deployment
+     * did before this existed. A function of the config because who can answer for residence
+     * is a jurisdiction's own, unlike the deployment-wide biometric authority.
+     */
+    private addressAuthoritiesFor?: (cfg: CountryConfig) => AddressAuthority[],
   ) {}
 
   /**
@@ -411,6 +462,7 @@ export class ResidencyService {
       anchor: p.anchor,
       recencyDays: p.recencyDays,
       methodCeiling: p.methodCeiling,
+      corroboration: p.corroboration,
       acceptFoundationalResidence: p.acceptFoundationalResidence,
       minimumDurationDays: p.minimumDurationDays,
       intentToResideSuffices: p.intentToResideSuffices,
@@ -647,8 +699,13 @@ export class ResidencyService {
     }
     // An applicant cannot supply evidence of their own residence. See `channel`.
     for (const ev of selfService ? [] : (req.residenceEvidence ?? [])) {
+      // Some methods mean "an outside authority answered". Typed into a request, one would be
+      // an answer nobody gave, so it is discarded here whoever sent it; only the port below
+      // produces them. `source` is the port's field for the same reason (ADR-0022 s.2).
+      if (AUTHORITY_ONLY_METHODS.includes(ev.method)) continue;
+      const { source: _suppliedSource, ...supplied } = ev;
       residenceEvidence.push({
-        ...ev,
+        ...supplied,
         adminUnit: ev.adminUnit ?? reconcileUnit(cfg.subnationalUnits, ev.reportedUnit, cfg.countryCode),
       });
     }
@@ -659,20 +716,71 @@ export class ResidencyService {
     if (residencePolicy.anchor === 'address' && !req.address) {
       return this.refuse(cfg, req, 'RESIDENCE_ADDRESS_REQUIRED', identity.subjectRef);
     }
-    const residence = evaluateResidence(
-      residencePolicy,
-      residenceEvidence,
-      req.subnationalUnit,
-      new Date().toISOString(),
-      req.address,
-      {
-        since: req.residenceSince,
-        intentToReside: req.intentToReside,
-        // A reference address or no fixed abode can only be established by an attestation,
-        // which this channel cannot carry, so a self-service applicant is always a dwelling.
-        mode: selfService ? undefined : req.residenceMode,
-      },
-    );
+    // On the self-service channel a location is worth what the jurisdiction says it is worth
+    // THERE, which starts below what a desk may count it for: nobody stood behind the capture
+    // (ADR-0019 s.9). Config load has already refused a declared value above the desk's own
+    // ceiling; undeclared, it is RAL1 or the desk's ceiling, whichever is lower, so a
+    // jurisdiction that lowered the method for its desk never sees it raised here.
+    const deskLocationCeiling =
+      residencePolicy.methodCeiling?.geospatial_match ?? DEFAULT_METHOD_CEILING.geospatial_match;
+    const selfLocationCeiling =
+      cfg.enrolment.selfService.addressVerification.locationCeiling ??
+      (RESIDENCE_LEVEL_RANK[deskLocationCeiling] < RESIDENCE_LEVEL_RANK.RAL1 ? deskLocationCeiling : 'RAL1');
+    const effectivePolicy: ResidencePolicy = selfService
+      ? {
+          ...residencePolicy,
+          methodCeiling: { ...(residencePolicy.methodCeiling ?? {}), geospatial_match: selfLocationCeiling },
+        }
+      : residencePolicy;
+    const declaredResidence = {
+      since: req.residenceSince,
+      intentToReside: req.intentToReside,
+      // A reference address or no fixed abode can only be established by an attestation,
+      // which this channel cannot carry, so a self-service applicant is always a dwelling.
+      mode: selfService ? undefined : req.residenceMode,
+    };
+    const evaluate = () =>
+      evaluateResidence(
+        effectivePolicy,
+        residenceEvidence,
+        req.subnationalUnit,
+        new Date().toISOString(),
+        req.address,
+        declaredResidence,
+      );
+    let residence = evaluate();
+
+    // 4c. Ask an address authority, where the jurisdiction declared one (ADR-0022).
+    //
+    // Only here, and only for an applicant who has been bound to the identity: the person is
+    // not already on the register, and the question is about somebody shown to own the
+    // identifiers being sent. Where binding is optional and none was achieved, nobody is
+    // asked -- a lookup anyone could pass is not grounds to disclose that identifier to a
+    // third party, or to attach that authority's answer to whoever typed it. Asked when the
+    // request says to, or when what was gathered leaves a required policy short of its level;
+    // an applicant whose other evidence already suffices is not disclosed to a third party
+    // for nothing. An ordinary dwelling only -- a reference address or no fixed abode needs a
+    // person to vouch, and evaluation would discard the answer anyway.
+    let addressChecks: AddressCheckRecord[] | undefined;
+    const authorities = this.eligibleAddressAuthorities(cfg, selfService);
+    const shortOfLevel =
+      residencePolicy.required &&
+      RESIDENCE_LEVEL_RANK[residence.level] < RESIDENCE_LEVEL_RANK[residencePolicy.targetLevel];
+    if (
+      authorities.length > 0 &&
+      binding.method !== 'none' &&
+      (declaredResidence.mode ?? 'dwelling') === 'dwelling' &&
+      (req.addressVerification != null || shortOfLevel)
+    ) {
+      addressChecks = [];
+      for (const authority of authorities) {
+        const answered = await this.askAddressAuthority(cfg, authority, req);
+        addressChecks.push(answered.check);
+        if (answered.evidence) residenceEvidence.push(answered.evidence);
+      }
+      residence = evaluate();
+    }
+
     if (residencePolicy.required && !residence.satisfied) {
       const reason = residence.reason ?? 'PROOF_OF_RESIDENCE_REQUIRED';
       // The policy asks for a level this channel's evidence cannot reach. Say what would
@@ -680,12 +788,14 @@ export class ResidencyService {
       // duration or address reason is left as it is: those the applicant can act on.
       const levelShortfall =
         reason === 'PROOF_OF_RESIDENCE_REQUIRED' || reason.startsWith('PROOF_OF_RESIDENCE_BELOW_');
-      return this.refuse(
+      const refused = await this.refuse(
         cfg,
         req,
         selfService && levelShortfall ? 'SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE' : reason,
         identity.subjectRef,
       );
+      if (addressChecks && refused.status === 'rejected') refused.addressChecks = addressChecks;
+      return refused;
     }
     const residenceClaim: {
       assuranceLevel: typeof residence.level;
@@ -696,6 +806,9 @@ export class ResidencyService {
       since?: string;
       mode?: ResidenceMode;
       attesterType?: AttesterType;
+      source?: string;
+      ref?: string;
+      corroboratedBy?: ResidenceEvidenceMethod;
       intentDeclared?: boolean;
     } = { assuranceLevel: residence.level, method: residence.method };
     if (residence.unit) residenceClaim.unit = residence.unit;
@@ -704,6 +817,13 @@ export class ResidencyService {
     if (residence.since) residenceClaim.since = residence.since;
     if (residence.mode && residence.mode !== 'dwelling') residenceClaim.mode = residence.mode;
     if (residence.attesterType) residenceClaim.attesterType = residence.attesterType;
+    // Who answered, kept only when an outside authority did: `source` on evidence is the
+    // port's field, so its presence is the record that the residence rests on an authority.
+    if (residence.source) {
+      residenceClaim.source = residence.source;
+      if (residence.ref) residenceClaim.ref = residence.ref;
+    }
+    if (residence.corroboratedBy) residenceClaim.corroboratedBy = residence.corroboratedBy;
     if (residence.intentDeclared != null) residenceClaim.intentDeclared = residence.intentDeclared;
 
     // 5. Mint residency id + assign a revocation status index.
@@ -832,7 +952,71 @@ export class ResidencyService {
       at: issued.issuedAt,
     });
 
-    return { status: 'issued', residentId, credentialJwt: issued.jwt, record };
+    return {
+      status: 'issued',
+      residentId,
+      credentialJwt: issued.jwt,
+      record,
+      ...(addressChecks ? { addressChecks } : {}),
+    };
+  }
+
+  /**
+   * The address authorities this channel may ask, under this jurisdiction's configuration.
+   *
+   * A desk may use any declared authority whose method the residence policy accepts. The
+   * self-service channel may use only the methods the jurisdiction listed for it, which is
+   * none by default: a desk using an authority does not open it to a route nobody attends
+   * (ADR-0019 s.9, ADR-0022 s.6).
+   */
+  private eligibleAddressAuthorities(cfg: CountryConfig, selfService: boolean): AddressAuthority[] {
+    const all = this.addressAuthoritiesFor?.(cfg) ?? [];
+    if (all.length === 0) return [];
+    const accepted = this.residencePolicyFor(cfg).acceptedMethods;
+    const channel = selfService ? cfg.enrolment.selfService.addressVerification.accepts : undefined;
+    return all.filter((a) => accepted.includes(a.attests) && (channel ? channel.includes(a.attests) : true));
+  }
+
+  /**
+   * Put the question to one authority and turn its answer into evidence, or into nothing.
+   *
+   * The port's implementations fail closed, and this does not rely on it: an authority that
+   * throws is one that did not confirm. Nothing the authority says can refuse the applicant
+   * here -- the evidence either counts or does not, and the residence policy decides.
+   */
+  private async askAddressAuthority(
+    cfg: CountryConfig,
+    authority: AddressAuthority,
+    req: IssueResidencyRequest,
+  ): Promise<{ check: AddressCheckRecord; evidence?: ResidenceEvidence }> {
+    const unit = cfg.subnationalUnits.find((u) => u.code === req.subnationalUnit);
+    try {
+      const verdict = await authority.verify({
+        identifiers: req.identifiers,
+        claimedUnit: req.subnationalUnit,
+        claimedUnitName: unit?.name,
+        address: req.address,
+        reference: req.addressVerification?.reference,
+        location: req.addressVerification?.location,
+      });
+      const check: AddressCheckRecord = {
+        authority: verdict.authority,
+        kind: authority.attests,
+        matched: verdict.matched,
+      };
+      if (verdict.reason) check.reason = verdict.reason;
+      // The kind is the authority's declared one, whatever an implementation returns: what an
+      // answer is worth is decided by what the jurisdiction said this authority attests.
+      const evidence = evidenceFromVerdict(
+        { ...verdict, kind: authority.attests },
+        { units: cfg.subnationalUnits, countryCode: cfg.countryCode, claimedAddress: req.address },
+      );
+      return { check, evidence };
+    } catch {
+      return {
+        check: { authority: authority.id, kind: authority.attests, matched: false, reason: 'SERVICE_UNAVAILABLE' },
+      };
+    }
   }
 
   /**

@@ -4,6 +4,8 @@ import { CountryConfig } from '../config/country-config';
 import { ProviderNotConfiguredError } from '../foundational/types';
 import { OwnerAuthentication, ownerAuthenticationOf } from '../foundational/owner-authentication';
 import { ResidenceAddress } from '../proofing/address';
+import { AddressCheckInput } from '../proofing/address-authority';
+import type { AddressCheckRecord } from '../residency/residency-service';
 import {
   IssueResidencyResult,
   ResidencyService,
@@ -63,6 +65,12 @@ export interface SelfEnrolmentCompleteRequest {
   intentToReside?: boolean;
   /** The address claimed, where the jurisdiction anchors residency on addresses. */
   address?: ResidenceAddress;
+  /**
+   * A reference and a location capture for the jurisdiction's address authority. Samples,
+   * not evidence: the authority's answer is the evidence, and it counts only for the methods
+   * the jurisdiction listed for this channel (ADR-0022 s.6).
+   */
+  addressVerification?: AddressCheckInput;
 }
 
 export type SelfEnrolmentChallenge =
@@ -111,6 +119,8 @@ export interface SelfEnrolmentCompletion {
     detail?: string;
     ownerAuthenticated: boolean;
     record?: ResidentRecord;
+    /** The address authorities asked while deciding, for the audit entry. */
+    addressChecks?: AddressCheckRecord[];
   };
 }
 
@@ -404,6 +414,7 @@ export class SelfEnrolmentService {
         residenceSince: req.residenceSince,
         intentToReside: req.intentToReside,
         address: req.address,
+        addressVerification: req.addressVerification,
         channel: 'self_service',
       });
     } catch (e) {
@@ -416,7 +427,12 @@ export class SelfEnrolmentService {
       case 'issued':
         return {
           outcome: { status: 'issued', residentId: result.residentId, credential: result.credentialJwt },
-          internal: { ...base, ownerAuthenticated: true, record: result.record },
+          internal: {
+            ...base,
+            ownerAuthenticated: true,
+            record: result.record,
+            ...(result.addressChecks ? { addressChecks: result.addressChecks } : {}),
+          },
         };
       case 'exists':
         return {
@@ -436,7 +452,12 @@ export class SelfEnrolmentService {
             appealPath: result.appealPath,
             humanReview: cfg.residency.humanReview,
           },
-          internal: { ...base, detail: result.reason, ownerAuthenticated: true },
+          internal: {
+            ...base,
+            detail: result.reason,
+            ownerAuthenticated: true,
+            ...(result.addressChecks ? { addressChecks: result.addressChecks } : {}),
+          },
         };
     }
   }

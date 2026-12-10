@@ -267,13 +267,57 @@ achieved method is asserted in the credential, so a verifier can see *how* the h
 rather than taking issuance on trust.
 
 **Residence assurance** (`src/core/proofing/residence.ts`). RAL0 self-declared → RAL3 authoritative
-register of record. Each evidence method has a ceiling a jurisdiction may lower but not raise:
+register of record. Each evidence method has a default ceiling, which a jurisdiction may override
+per method in `methodCeiling`:
 
 | Method | Default ceiling |
 |---|---|
 | `self_declared` | RAL0 — the floor, and never counts toward a required level above it |
 | `register_declared_residence` — the residence locality the foundational source returned | RAL1 |
+| `observed_presence` — an outside authority observed a device at the place over a period | RAL1 |
 | `document`, `authority_attestation`, `geospatial_match` | RAL2 |
+| `address_register_match` — an outside authority holds a link between the person and the address or unit | RAL2 |
+
+The last two rows of each kind are produced only by an **address authority**
+([ADR-0022](docs/adr/0022-address-verification-is-a-port-on-every-channel.md)): a population or
+address register, a utility, a provider that observes a device, reached over HTTP and declared in
+configuration. None is declared by default, and neither method is accepted until a jurisdiction
+lists it.
+
+```yaml
+addressVerification:
+  authorities:
+    - id: population-register
+      provider: GENERIC_HTTP
+      attests: address_register_match      # which KIND of answer this authority gives
+      source: State Population Register
+      baseUrl: https://register.example
+      request:
+        path: /residence/check
+        bodyTemplate: { id: '{identifier:nationalId}', unit: '{unit}' }
+      response:
+        matchedFlag: { path: result.resident, equals: true }
+        unitPath: result.unitCode
+        asOfPath: result.checkedAt
+        refPath: result.transactionId
+residency:
+  residence:
+    acceptedMethods: [authority_attestation, address_register_match, observed_presence]
+    corroboration:                          # off unless declared
+      observed_presence: { with: [authority_attestation, address_register_match], ceiling: RAL2 }
+```
+
+What the authority attests decides which method its answer becomes, so a phone seen at a place
+and a register entry in the person's name are never the same evidence. An authority is asked only
+after ownership of the identity is established, and only when the request asks for the check or the
+evidence already gathered falls short. Its answer must name the claimed unit, carry a date and,
+under address anchoring, confirm the address; an error or a timeout is never a match and never a
+refusal on its own. A location capture is forwarded to the authority and stored nowhere. Evidence
+of either authority method typed into a request is discarded. On the self-service channel an
+authority counts only for the methods listed under
+`enrolment.selfService.addressVerification.accepts`, which is empty by default. No adapter for a
+named commercial provider ships, and none has been tested: `GENERIC_HTTP` is exercised against a
+local stand-in (`npm run smoke:address-verification`).
 
 With `recencyDays` set, evidence that is older than that — or carries no date at all — is capped at
 RAL1 and cannot reach the higher levels. Separately from how *strong* the proof is, a jurisdiction

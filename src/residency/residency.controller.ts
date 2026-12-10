@@ -105,6 +105,11 @@ export class ResidencyController {
       proofOfResidence: body.proofOfResidence,
       binding: body.binding,
       residenceEvidence: body.residenceEvidence,
+      residenceSince: body.residenceSince,
+      intentToReside: body.intentToReside,
+      residenceMode: body.residenceMode,
+      address: body.address,
+      addressVerification: body.addressVerification,
       // ORCS §4.3 decision provenance: the record names the operator who actually decided,
       // not a generic marker. The audit entry below names the same actor.
       decidedBy: operatorActor(operator),
@@ -141,6 +146,10 @@ export class ResidencyController {
         // proofing decision is auditable, not just the pass/fail outcome.
         bindingMethod: result.status === 'issued' ? result.record.binding.method : undefined,
         reason: result.status === 'rejected' ? result.reason : undefined,
+        // Asking an address authority is a disclosure to a third party, so it is on the
+        // record whether or not the answer counted. Authority, kind and yes/no only: a
+        // location capture is never written here (ADR-0022 s.7).
+        addressChecks: 'addressChecks' in result ? result.addressChecks : undefined,
       },
     });
     return result;

@@ -14,6 +14,33 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ### Added
 
+**Address verification through an outside authority, on every channel (ADR-0022).** None is
+declared by default, and a deployment that declares none is unchanged.
+`addressVerification.authorities` names services that can answer whether a person lives where
+they claim, each reached through `GENERIC_HTTP` (request and response shapes in configuration)
+or `MOCK` (refuses to run in production). `attests` says which kind of answer the authority
+gives, and so which residence method its answer becomes: `address_register_match` (it holds a
+link between the person and the address or unit, default ceiling `RAL2`), `observed_presence`
+(it observed a device at the place over a period, default ceiling `RAL1`), or the existing
+`geospatial_match`. The two new methods are not in the default `acceptedMethods`, and evidence
+of either supplied in a request is discarded.
+
+An authority is asked only after ownership of the identity is established, and only when the
+request carries `addressVerification` or the gathered evidence leaves a required policy short
+of its level. Its answer is held to the residence policy like any evidence, and a failure is
+never a match. `residency.residence.corroboration` lets a jurisdiction declare that a method
+reaches a higher ceiling when a second, different method also qualifies; without it,
+evaluation is unchanged. On the self-service channel an authority counts only for the methods
+under `enrolment.selfService.addressVerification.accepts` (empty by default), and
+`locationCeiling` there caps a location match at `RAL1` unless raised.
+
+`POST /residency/issue` and `POST /enrolment/self/complete` accept `addressVerification`
+(a `reference` and a `location` capture). A location is forwarded to the authority and stored
+nowhere. The record gains `residence.source`, `residence.ref` and `residence.corroboratedBy`
+(three nullable columns, additive migration); the audit entry gains `addressChecks`; each
+declared authority is listed as a recipient in the record of processing. No adapter for a named
+commercial provider ships, and none has been tested.
+
 **Self-enrolment: a resident can enrol themselves, where a jurisdiction enables it
 (ADR-0019).** Off by default. `enrolment.selfService.enabled` adds
 `POST /enrolment/self/start` and `POST /enrolment/self/complete`, the only routes that create
@@ -38,6 +65,18 @@ background sweep (`SELF_ENROLMENT_PURGE_INTERVAL_SECONDS`), two audit actions
 and `completeSelfEnrolment`. The face-match step-up, service entry points and per-service
 minimum residence levels that ADR-0019 also describes are not implemented.
 ### Fixed
+
+**`POST /residency/issue` dropped four inputs it documents.** `residenceSince`,
+`intentToReside` and `residenceMode` were validated and then not passed to the engine, and
+`address` was not accepted at all. Over HTTP a minimum-duration rule could be met only by
+evidence carrying its own start date, a reference address or no fixed abode could not be
+declared, and a jurisdiction anchoring on addresses refused every desk enrolment with
+`RESIDENCE_ADDRESS_REQUIRED`. The engine and its tests were correct; the route did not reach
+them. All four are now passed through.
+
+**`residency.residence.methodCeiling` had to name every method.** The schema required a
+ceiling for all of them, so overriding one was refused at load. It now accepts any subset, as
+documented.
 
 **`GET /audit/verify` reported an untouched audit chain as broken on PostgreSQL (ADR-0020).**
 An event's hash followed the order its metadata keys were written in, and `jsonb` returns

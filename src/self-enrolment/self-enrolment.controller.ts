@@ -120,6 +120,7 @@ export class SelfEnrolmentController {
         residenceSince: body.residenceSince,
         intentToReside: body.intentToReside,
         address: body.address,
+        addressVerification: body.addressVerification,
       });
     } catch (e) {
       throw asServiceUnavailable(e);
@@ -161,6 +162,8 @@ export class SelfEnrolmentController {
         // Kept here and nowhere else: this is the distinction the response withholds.
         reason: internal.detail,
         refusalReference: outcome.status === 'refused' ? outcome.reference : undefined,
+        // Which address authorities were asked, and yes or no. Never the location capture.
+        addressChecks: internal.addressChecks,
       },
     });
 

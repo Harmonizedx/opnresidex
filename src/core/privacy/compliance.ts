@@ -34,6 +34,7 @@
 
 import type { CountryConfig } from '../config/country-config';
 import { permitsAutomatedDecisions } from '../residency/decision-mode';
+import { addressAuthorityDisclosures } from '../proofing/address-authority';
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -166,6 +167,22 @@ const NOT_HELD = [
   'the residential address, unless the jurisdiction anchors residency on addresses (ADR-0011)',
 ];
 
+/**
+ * Each declared address authority, as a recipient, with what its request template sends it
+ * (ADR-0022 s.7). A MOCK authority receives nothing that leaves the process and is still
+ * listed: a record that omitted a configured recipient would be describing a different
+ * deployment.
+ */
+function addressAuthorityRecipients(cfg: CountryConfig): string[] {
+  return cfg.addressVerification.authorities.map((a) => {
+    const sent = addressAuthorityDisclosures(a);
+    return (
+      `address authority ${a.source ?? a.id} (${a.attests}), as a residence check` +
+      (sent.length ? ` carrying: ${sent.join(', ')}` : '')
+    );
+  });
+}
+
 function retentionText(cfg: CountryConfig, profile: RegulatoryProfile): string {
   const r = cfg.residency.retention;
   if (r.legalHold) return 'legal hold in force: all retention deletion suspended';
@@ -205,7 +222,11 @@ export function recordOfProcessing(
       dataSubjects: ['residents and applicants for residency', ...(cfg.residency.residence?.modes?.noFixedAbode?.allowed ? ['persons with no fixed abode, including in displacement or host communities'] : [])],
       personalData: PERSONAL_DATA_RESIDENT,
       notHeld: NOT_HELD,
-      recipients: ['the resident, as a credential', 'the foundational identity authority, as a verification request (identifier and date of birth)'],
+      recipients: [
+        'the resident, as a credential',
+        'the foundational identity authority, as a verification request (identifier and date of birth)',
+        ...addressAuthorityRecipients(cfg),
+      ],
       retention,
       security,
       toComplete: ['the lawful basis for the foundational-identity check, agreed with the identity authority', 'whether the identity authority is a joint controller'],
@@ -372,6 +393,7 @@ export function dpiaFacts(
       recipients: [
         'the resident (credential, receipts, access log)',
         'the foundational identity authority (verification requests)',
+        ...addressAuthorityRecipients(cfg),
         ...cfg.oidc.relyingParties.map((rp) => `relying party ${rp.name ?? rp.clientId} (${rp.sector})`),
         ...cfg.federation.trustedIssuers.map((p) => `federated peer ${p.name ?? p.did} (verification only)`),
       ],

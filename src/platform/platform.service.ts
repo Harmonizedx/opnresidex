@@ -36,6 +36,7 @@ import {
 } from '../core/oidc/upstream-oidc';
 import { WebAuthnService } from '../core/sso/webauthn-service';
 import { BiometricMatcher, buildBiometricMatcher } from '../core/proofing/biometric';
+import { AddressAuthority, buildAddressAuthorities } from '../core/proofing/address-authority';
 import { VpVerifier, VpTrustedIssuer, keyObjectFromJwk } from '../core/oid4vp/vp-verifier';
 import { AuditLog } from '../core/audit/audit-log';
 import { ConsentService } from '../core/consent/consent';
@@ -197,6 +198,7 @@ export class PlatformService implements OnModuleDestroy {
       this.refusalStore,
       this.identityLinks,
       this.deliveryStore,
+      (cfg) => this.addressAuthoritiesFor(cfg),
     );
     // Self-enrolment (ADR-0019). Always constructed, and inert unless a jurisdiction enables
     // it: the service refuses a config that has not, and the routes answer 404 for one.
@@ -357,6 +359,7 @@ export class PlatformService implements OnModuleDestroy {
     // Biometric authority for the AAL3 step-up. Bring-your-own, deployment-wide; NONE by
     // default (no step-up offered). Fail-closed by contract -- see GenericHttpBiometricMatcher.
     this.biometric = buildBiometricMatcher(defaultCfg?.biometric);
+    for (const cfg of this.configs.values()) this.addressAuthoritiesFor(cfg);
     if (this.biometric) {
       this.log.log(`Biometric step-up: ${defaultCfg?.biometric.provider} authority configured.`);
     }
@@ -547,6 +550,24 @@ export class PlatformService implements OnModuleDestroy {
   listConfigs(): CountryConfig[] {
     return [...this.configs.values()];
   }
+  /**
+   * The address authorities a jurisdiction declared (ADR-0022), built once per config.
+   *
+   * Also called for every config at boot, so an authority that cannot be constructed -- the
+   * mock under NODE_ENV=production above all -- stops the deployment starting, as the mock
+   * biometric matcher does, and is not discovered at somebody's enrolment. A secret that is
+   * not set is different: it is read per request, and is an unavailable authority.
+   */
+  private addressAuthorityCache = new WeakMap<CountryConfig, AddressAuthority[]>();
+  private addressAuthoritiesFor(cfg: CountryConfig): AddressAuthority[] {
+    let built = this.addressAuthorityCache.get(cfg);
+    if (!built) {
+      built = buildAddressAuthorities(cfg.addressVerification.authorities);
+      this.addressAuthorityCache.set(cfg, built);
+    }
+    return built;
+  }
+
   getResidency(): ResidencyService {
     return this.residency;
   }

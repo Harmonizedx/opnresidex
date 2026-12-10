@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Allow, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { Allow, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+import { AddressCheckDto, ResidenceAddressDto } from '../../common/dto/address-check.dto';
 import { IsStringRecord } from '../../common/dto/is-string-record.validator';
 import { ApplicantBinding } from '../../core/proofing/binding';
 import { RESIDENCE_MODES, ResidenceEvidence, ResidenceMode } from '../../core/proofing/residence';
@@ -72,6 +74,24 @@ export class IssueDto {
   @IsOptional()
   @IsIn(RESIDENCE_MODES as readonly string[])
   residenceMode?: ResidenceMode;
+
+  /**
+   * The address claimed. Required by the engine where the jurisdiction anchors residency on
+   * addresses (ADR-0011), ignored where it anchors on units.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ResidenceAddressDto)
+  address?: ResidenceAddressDto;
+
+  /**
+   * Ask the jurisdiction's address authorities about this applicant (ADR-0022). May be empty.
+   * A reference and a sample only: the answer is the authority's, never the caller's.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AddressCheckDto)
+  addressVerification?: AddressCheckDto;
 
   @IsOptional()
   @IsString()
