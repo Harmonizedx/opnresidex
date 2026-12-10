@@ -1,6 +1,8 @@
 # 21. A resident applies; an officer decides
 
-- Status: Proposed — a decision for the maintainers; no code implements it
+- Status: Proposed — partly implemented. Sections 1 to 5 exist: `npm run smoke:applications`
+  asserts them, and the shipped Nigeria profile enables them. Section 6 is not built.
+  "What the code does today" describes the code before any of it landed
 - Date: 2026-12-06
 - Relates to: [0006](0006-additive-migration-resident-facade.md), [0007](0007-residency-status-is-lifecycle.md), [0016](0016-applicants-without-a-foundational-identifier.md), [0019](0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)
 
@@ -98,6 +100,13 @@ against the hash the application holds, then runs `ResidencyService.issue()` exa
 a desk enrolment: the officer's binding, the officer's attestation of residence, the
 officer named as the decider.
 
+An approval takes the application before the enrolment runs, and holds it until the
+enrolment has decided. An enrolment is not one statement and is not transactional with the
+application: without the claim, a second officer could start a second enrolment for the same
+person while the first was running, and which of them finished first would settle what the
+application said about the other. The claim lapses after two minutes, so a process that
+died mid-decision does not hold an application forever.
+
 So an application does not add a second way to decide. It adds a record of what the
 applicant asked for, and a queue. The decision is attended, the credential is at whatever
 level the jurisdiction's policy requires, and a refusal is recorded and appealable as any
@@ -131,8 +140,11 @@ because nothing is looked up.
 
 A contact number on an application is held as the contact directory is configured to hold
 one. When an application is decided, or an officer asks for more, a message is sent to it
-where a messaging provider is configured. The message states the status and the reference
-and nothing else.
+where a messaging provider is configured and this deployment holds the number. The message
+states what was decided and what the applicant needs next: on approval the resident id, on
+rejection the refusal's reference and where to appeal, and the officer's note where more is
+asked for. It cannot quote the application's own reference, which is not held in a form that
+could be given out again.
 
 ### 6. An officer may add residence evidence to somebody already enrolled
 
@@ -211,7 +223,9 @@ recording that they applied (ADR-0016).
 - A rejected application yields a refusal record with the appeal path, and reads `REJECTED`
   with the refusal's reference.
 - Every transition not in section 2 is refused, and a decided application cannot be decided
-  again, including by two officers at once.
+  again, including by two officers at once: on a real database one approval stands and the
+  other is refused without a second enrolment having been attempted. While an approval holds
+  an application nothing else can move it, and a claim that lapsed no longer holds.
 - An application past `expireAfterDays` reads `EXPIRED` and cannot be approved.
 - The status route returns the status and nothing else, and an unknown reference is answered
   as an expired one is.

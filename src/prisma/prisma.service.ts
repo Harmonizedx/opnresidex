@@ -72,6 +72,15 @@ import { WebAuthnAlg } from '../core/sso/webauthn';
 import { JWK } from 'jose';
 import { OperatorKeyRecord, OperatorRecord, OperatorStore } from '../core/operator/operator';
 import { PendingSelfEnrolment, SelfEnrolmentStore } from '../core/enrolment/self-enrolment';
+import {
+  ApplicationEvent,
+  ApplicationListQuery,
+  ApplicationStatus,
+  ApplicationStore,
+  ApplicationTransition,
+  EnrolmentApplication,
+  OPEN_APPLICATION_STATUSES,
+} from '../core/enrolment/application';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -1814,5 +1823,155 @@ export class PrismaSelfEnrolmentStore implements SelfEnrolmentStore {
       this.prisma.selfEnrolmentAttempt.deleteMany({ where: { at: { lt: attemptsBefore } } }),
     ]);
     return challenges.count + attempts.count;
+  }
+}
+
+/**
+ * Enrolment applications (ADR-0021).
+ *
+ * `transition` is the property that matters: one conditional UPDATE, so two officers
+ * deciding the same application cannot both succeed. The history is appended in the same
+ * statement, so a transition and its record cannot come apart.
+ */
+@Injectable()
+export class PrismaApplicationStore implements ApplicationStore {
+  constructor(private prisma: PrismaService) {}
+
+  private toApplication = (r: any): EnrolmentApplication => {
+    const a: EnrolmentApplication = {
+      id: r.id,
+      referenceHash: r.referenceHash,
+      identifierHash: r.identifierHash,
+      countryCode: r.countryCode,
+      subnationalUnit: r.subnationalUnit,
+      status: r.status as ApplicationStatus,
+      submittedAt: new Date(r.submittedAt).toISOString(),
+      updatedAt: new Date(r.updatedAt).toISOString(),
+      expiresAt: new Date(r.expiresAt).toISOString(),
+      history: (r.history ?? []) as ApplicationEvent[],
+    };
+    if (r.residenceSince != null) a.residenceSince = r.residenceSince;
+    if (r.intentToReside != null) a.intentToReside = r.intentToReside;
+    if (r.residenceMode != null) a.residenceMode = r.residenceMode;
+    if (r.address != null) a.address = r.address;
+    if (r.contactHash != null) a.contactHash = r.contactHash;
+    if (r.contactCiphertext != null) a.contactCiphertext = r.contactCiphertext;
+    if (r.residentId != null) a.residentId = r.residentId;
+    if (r.refusalReference != null) a.refusalReference = r.refusalReference;
+    return a;
+  };
+
+  async create(application: EnrolmentApplication): Promise<void> {
+    await this.prisma.enrolmentApplication.create({
+      data: {
+        id: application.id,
+        referenceHash: application.referenceHash,
+        identifierHash: application.identifierHash,
+        countryCode: application.countryCode,
+        subnationalUnit: application.subnationalUnit,
+        status: application.status,
+        residenceSince: application.residenceSince ?? null,
+        intentToReside: application.intentToReside ?? null,
+        residenceMode: application.residenceMode ?? null,
+        address: (application.address ?? undefined) as any,
+        contactHash: application.contactHash ?? null,
+        contactCiphertext: application.contactCiphertext ?? null,
+        submittedAt: new Date(application.submittedAt),
+        updatedAt: new Date(application.updatedAt),
+        expiresAt: new Date(application.expiresAt),
+        residentId: application.residentId ?? null,
+        refusalReference: application.refusalReference ?? null,
+        history: application.history as any,
+      },
+    });
+  }
+
+  async findById(id: string): Promise<EnrolmentApplication | null> {
+    const r = await this.prisma.enrolmentApplication.findUnique({ where: { id } });
+    return r ? this.toApplication(r) : null;
+  }
+
+  async findByReferenceHash(referenceHash: string): Promise<EnrolmentApplication | null> {
+    const r = await this.prisma.enrolmentApplication.findUnique({ where: { referenceHash } });
+    return r ? this.toApplication(r) : null;
+  }
+
+  async list(query: ApplicationListQuery): Promise<{ items: EnrolmentApplication[]; total: number }> {
+    const where = {
+      ...(query.countryCode ? { countryCode: query.countryCode } : {}),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.subnationalUnit ? { subnationalUnit: query.subnationalUnit } : {}),
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.enrolmentApplication.findMany({
+        where,
+        orderBy: { submittedAt: 'asc' },
+        skip: query.offset ?? 0,
+        take: query.limit ?? 50,
+      }),
+      this.prisma.enrolmentApplication.count({ where }),
+    ]);
+    return { items: rows.map(this.toApplication), total };
+  }
+
+  async countOpen(now: Date): Promise<number> {
+    return this.prisma.enrolmentApplication.count({
+      where: { status: { in: [...OPEN_APPLICATION_STATUSES] }, expiresAt: { gt: now } },
+    });
+  }
+
+  async transition(
+    id: string,
+    from: readonly ApplicationStatus[],
+    patch: ApplicationTransition,
+  ): Promise<EnrolmentApplication | null> {
+    const at = new Date(patch.event.at);
+    // Raw, because the append to `history` has to happen in the same statement as the
+    // state check: `jsonb || jsonb` on the row the WHERE clause just matched. The client's
+    // typed update would need the history read first, and that read is the race.
+    const rows = await this.prisma.$queryRaw<any[]>`
+      UPDATE "EnrolmentApplication"
+      SET "status" = ${patch.status},
+          "updatedAt" = ${new Date(patch.event.at)},
+          "history" = "history" || ${JSON.stringify([patch.event])}::jsonb,
+          "residentId" = COALESCE(${patch.residentId ?? null}, "residentId"),
+          "refusalReference" = COALESCE(${patch.refusalReference ?? null}, "refusalReference"),
+          "lockToken" = NULL,
+          "lockedUntil" = NULL
+      WHERE "id" = ${id} AND "status" IN (${Prisma.join([...from])})
+        AND ("lockedUntil" IS NULL OR "lockedUntil" <= ${at} OR "lockToken" = ${patch.lockToken ?? ''})
+      RETURNING *`;
+    return rows.length ? this.toApplication(rows[0]) : null;
+  }
+
+  async claim(
+    id: string,
+    from: readonly ApplicationStatus[],
+    lock: { token: string; now: Date; until: Date },
+  ): Promise<boolean> {
+    const claimed = await this.prisma.$executeRaw`
+      UPDATE "EnrolmentApplication"
+      SET "lockToken" = ${lock.token}, "lockedUntil" = ${lock.until}
+      WHERE "id" = ${id} AND "status" IN (${Prisma.join([...from])})
+        AND ("lockedUntil" IS NULL OR "lockedUntil" <= ${lock.now})`;
+    return claimed === 1;
+  }
+
+  async release(id: string, token: string): Promise<void> {
+    await this.prisma.enrolmentApplication.updateMany({
+      where: { id, lockToken: token },
+      data: { lockToken: null, lockedUntil: null },
+    });
+  }
+
+  async expire(now: Date): Promise<number> {
+    const event: ApplicationEvent = { status: 'EXPIRED', by: 'system', at: now.toISOString() };
+    return this.prisma.$executeRaw`
+      UPDATE "EnrolmentApplication"
+      SET "status" = 'EXPIRED',
+          "updatedAt" = ${now},
+          "history" = "history" || ${JSON.stringify([event])}::jsonb
+      WHERE "status" IN (${Prisma.join([...OPEN_APPLICATION_STATUSES])}) AND "expiresAt" <= ${now}
+        AND ("lockedUntil" IS NULL OR "lockedUntil" <= ${now})`;
   }
 }

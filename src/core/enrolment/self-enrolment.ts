@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { CountryConfig } from '../config/country-config';
 import { ProviderNotConfiguredError } from '../foundational/types';
 import { OwnerAuthentication, ownerAuthenticationOf } from '../foundational/owner-authentication';
@@ -12,6 +12,11 @@ import {
   validateSubnationalUnit,
 } from '../residency/residency-service';
 import { ResidentRecord } from '../residency/ports';
+import {
+  checkIdentifierBundle,
+  declaredIdentifierKeys,
+  identifierClaimHash,
+} from './identifier-claims';
 
 /**
  * Self-enrolment: a person enrolling themselves, with no operator (ADR-0019).
@@ -241,47 +246,24 @@ export class SelfEnrolmentService {
     });
   }
 
-  /**
-   * The inputs an applicant may send at start: declared, required, and not a secret.
-   *
-   * Optional inputs are excluded on purpose. The attempt cap is keyed on the identifier, and
-   * an optional field the source ignores would be a free parameter for stepping round it.
-   */
+  /** The inputs an applicant may send at start. None for a source they sign in at. */
   private identifierKeys(cfg: CountryConfig, auth: OwnerAuthentication): string[] {
     if (auth.challenge === 'redirect') return [];
-    return cfg.foundational.inputs
-      .filter((i) => i.required && !i.secret && i.key !== auth.proofInput)
-      .map((i) => i.key);
+    return declaredIdentifierKeys(cfg, auth.proofInput);
   }
 
-  /** Returns a reason when the bundle is not exactly the expected keys, each non-empty. */
   private checkIdentifiers(
     identifiers: Record<string, string>,
     expected: string[],
   ): string | undefined {
-    const supplied = Object.keys(identifiers);
-    const unexpected = supplied.filter((k) => !expected.includes(k));
-    if (unexpected.length) return 'UNEXPECTED_IDENTIFIER';
-    for (const key of expected) {
-      const value = identifiers[key];
-      if (typeof value !== 'string' || !value.trim()) return 'MISSING_IDENTIFIER';
-    }
-    return undefined;
+    return checkIdentifierBundle(identifiers, expected);
   }
 
-  /**
-   * Keyed hash of the identifier an enrolment is for.
-   *
-   * Only the FIRST declared identifier: that is the number a code is sent on behalf of, and
-   * a corroborating field beside it (a date of birth) must not be a way to obtain a fresh
-   * allowance for the same person's phone.
-   */
+  /** See `identifierClaimHash`. A sign-in source has no typed identifier to hash. */
   private identifierHash(cfg: CountryConfig, identifiers: Record<string, string>, keys: string[]): string {
-    if (!keys.length) return NO_TYPED_IDENTIFIER;
-    const primary = (identifiers[keys[0]] ?? '').trim();
-    return createHmac('sha256', this.pepper)
-      .update(`self-enrolment:${cfg.countryCode}:${cfg.foundational.provider}:${primary}`)
-      .digest('hex');
+    return (
+      identifierClaimHash(this.pepper, 'self-enrolment', cfg, identifiers, keys) ?? NO_TYPED_IDENTIFIER
+    );
   }
 
   async start(cfg: CountryConfig, req: SelfEnrolmentStartRequest): Promise<SelfEnrolmentStartResult> {

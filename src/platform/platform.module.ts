@@ -18,6 +18,7 @@ import {
   PrismaOperatorStore,
   PrismaResidencyStore,
   PrismaSelfEnrolmentStore,
+  PrismaApplicationStore,
   PrismaWebAuthnChallengeStore,
   PrismaWebAuthnCredentialStore,
   PrismaService,
@@ -51,6 +52,7 @@ import { PlatformService } from './platform.service';
     PrismaWebAuthnChallengeStore,
     PrismaWebAuthnCredentialStore,
     PrismaSelfEnrolmentStore,
+    PrismaApplicationStore,
     PlatformService,
   ],
   exports: [

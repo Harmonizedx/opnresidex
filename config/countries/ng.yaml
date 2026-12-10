@@ -82,6 +82,28 @@ credential:
   validityDays: 1095
   context:
     - https://www.w3.org/ns/credentials/v2
+  # Where a refused applicant contests the decision. REPLACE THIS with the office and the
+  # period your state's law provides: it is printed on every refusal, and the wording below
+  # is a placeholder, not a statement of Katsina's procedure. It is declared here because
+  # applications (below) cannot be enabled without one.
+  appealPath: 'In writing to the Katsina State Residency Authority (replace with the office and period your law provides)'
+
+# A resident applies; a ward officer decides (ADR-0021).
+#
+# This is how a resident starts their own enrolment in this profile. They submit the NIN,
+# the unit and what they say about their residence, and are given a reference. Nothing is
+# asked of the NIN gateway at that point. A registrar then meets them -- at a desk or in the
+# ward, on a phone -- opens the application by its reference, and enrols them exactly as at
+# a desk: the same attended comparison, the same ward attestation, the same RAL2.
+#
+# Self-enrolment with no officer (`enrolment.selfService`) is NOT available in this profile:
+# a NIN match is a lookup and proves nothing about who submitted it. It becomes available
+# through NINAuth, once a deployment holds partner access (ADR-0019 s.10).
+enrolment:
+  applications:
+    enabled: true
+    expireAfterDays: 30
+    attemptsPerIdentifierPerDay: 3
 
 # The Resident ID format is set at the country level (see `residentId:` above -- omitted
 # here, so every unit defaults to the Crockford `KT-XXXX-XXXX-C` scheme). A federation lets

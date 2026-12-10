@@ -358,6 +358,35 @@ export class ResidencyService {
   }
 
   /**
+   * Record a refusal an officer decided, without an enrolment having been attempted.
+   *
+   * `issue()` refuses on what the engine finds. An officer reviewing an application
+   * (ADR-0021) may refuse on what they find -- the person is not who the application says,
+   * does not live there, did not attend. That is still a decision about a person, so it is
+   * recorded exactly as an engine refusal is: with a reference, the appeal path, and the
+   * officer as the decider.
+   */
+  async refuseAttended(
+    cfg: CountryConfig,
+    input: { subnationalUnit: string; reason: string; decidedBy: string },
+  ): Promise<{ reason: string; reference?: string; appealPath?: string }> {
+    const result = await this.refuse(
+      cfg,
+      {
+        countryCode: cfg.countryCode,
+        subnationalUnit: input.subnationalUnit,
+        identifiers: {},
+        decidedBy: input.decidedBy,
+      },
+      input.reason,
+      undefined,
+      'attended',
+    );
+    if (result.status !== 'rejected') throw new Error('refuse() must return a rejection');
+    return { reason: result.reason, reference: result.reference, appealPath: result.appealPath };
+  }
+
+  /**
    * A refusal reached before the applicant was shown to own the identity.
    *
    * At a desk this is recorded like any other: an operator submitted it, and the applicant

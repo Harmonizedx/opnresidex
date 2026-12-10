@@ -1261,11 +1261,36 @@ const selfEnrolmentSchema = z.object({
     .prefault({}),
 });
 
+/**
+ * Applications: a resident applies, an officer decides (ADR-0021).
+ *
+ * Off by default. With it on, a person may submit what they would otherwise have told an
+ * operator at a desk -- the unit, when residence began, an address -- and an officer
+ * approves it later, with the applicant present, through the enrolment path that already
+ * exists. It needs nothing from the identity source that a desk enrolment does not: the
+ * source is not asked anything until the officer is there.
+ */
+const applicationsSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** How long an application waits for an officer before it is marked EXPIRED. */
+  expireAfterDays: z.number().int().min(1).max(365).default(30),
+  /**
+   * How many applications may be submitted for one identifier in a day. Nothing is looked
+   * up on submission, so this is not protecting the identity source; it stops one person's
+   * identifier being used to fill the queue.
+   */
+  attemptsPerIdentifierPerDay: z.number().int().min(1).max(50).default(3),
+  /** The most applications that may be awaiting a decision at once. */
+  maxOpen: z.number().int().min(1).max(10_000_000).default(50_000),
+});
+
 const enrolmentSchema = z.object({
   selfService: selfEnrolmentSchema.prefault({}),
+  applications: applicationsSchema.prefault({}),
 });
 
 export type SelfEnrolmentConfig = z.infer<typeof selfEnrolmentSchema>;
+export type ApplicationsConfig = z.infer<typeof applicationsSchema>;
 
 const countryConfigSchema = z
   .object({
@@ -1539,6 +1564,50 @@ const countryConfigSchema = z
           code: z.ZodIssueCode.custom,
           path: [...at, 'ceiling'],
           message: `corroboration ceiling ${rule.ceiling} for ${method} is not above the method's own ceiling (${ceilingOf(m)}), so the rule would do nothing`,
+        });
+      }
+    }
+    // An application is decided by an officer through the ordinary enrolment path, so the
+    // configuration has to be one under which an officer CAN decide, and under which a
+    // refusal has somewhere to go (ADR-0021 s.4).
+    if (v.enrolment.applications.enabled) {
+      const at = ['enrolment', 'applications', 'enabled'];
+      if (!v.credential.appealPath) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'applications require credential.appealPath: an application an officer rejects ' +
+            'becomes a refusal, and a refusal with nowhere to contest it is not one a person ' +
+            'can act on.',
+        });
+      }
+      const binding = v.residency.applicantBinding;
+      const officerCanBind =
+        !binding.required ||
+        binding.acceptedMethods.some((m) =>
+          ['attended_comparison', 'face_match', 'fingerprint_match'].includes(m),
+        ) ||
+        v.foundational.authenticatesApplicant === true;
+      if (!officerCanBind) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'applications require a binding an officer can establish: with ' +
+            'applicantBinding.required and none of attended_comparison, face_match or ' +
+            'fingerprint_match accepted, and a source that does not authenticate the ' +
+            'applicant, no application could ever be approved -- a queue with no exit.',
+        });
+      }
+      if (!v.foundational.inputs.some((i) => i.required && !i.secret)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'applications require at least one required, non-secret foundational input: the ' +
+            'identifier an application is made for. A source the applicant signs in at has ' +
+            'none, and is served by self-enrolment instead.',
         });
       }
     }

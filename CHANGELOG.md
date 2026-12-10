@@ -14,6 +14,28 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ### Added
 
+**Enrolment applications: a resident applies, an officer decides (ADR-0021).** Off by
+default, and on in the shipped Nigeria profile. `enrolment.applications.enabled` adds
+`POST /enrolment/applications`, on which a person with no credential submits the unit and
+what they say about their residence and is given a reference, and a set of routes behind the
+`registrar` role on which an officer finds the application by that reference and approves or
+rejects it. Approval runs the existing enrolment engine with the officer's binding and
+residence evidence and the officer as decider, so the credential is at whatever level the
+jurisdiction's policy requires. `POST /residency/issue` is unchanged.
+
+Nothing is asked of the identity source when an application is submitted. The application
+holds the applicant's claims, the identifier only as a keyed hash and the reference only as a
+hash. An approval claims the application before the enrolment runs, so two officers cannot
+both decide. An application nobody acts on expires
+(`enrolment.applications.expireAfterDays`, default 30).
+
+Adds the `EnrolmentApplication` table (additive migration), a background expiry sweep
+(`APPLICATION_EXPIRY_INTERVAL_SECONDS`), six audit actions under `enrolment.application.`,
+ten SDK methods, and `credential.appealPath` plus `enrolment.applications` to
+`config/countries/ng.yaml`. **That `appealPath` is a placeholder**: replace it with the
+office and period your law provides before go-live. The part of ADR-0021 that lets an officer
+add residence evidence to somebody already enrolled is not implemented.
+
 **Address verification through an outside authority, on every channel (ADR-0022).** None is
 declared by default, and a deployment that declares none is unchanged.
 `addressVerification.authorities` names services that can answer whether a person lives where
