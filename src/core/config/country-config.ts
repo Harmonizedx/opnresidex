@@ -974,6 +974,22 @@ const addressAuthoritySchema = z.object({
 });
 
 const addressVerificationSchema = z.object({
+  /**
+   * When an authority is asked (ADR-0022 s.6).
+   *
+   * `on_request` (the default) -- only when the enrolment request carries an
+   * `addressVerification` object. Nothing about an applicant leaves the deployment unless
+   * the operator, or the applicant on the self-service channel, asked for the check.
+   *
+   * `when_short` -- on request, and also by the software alone whenever the evidence
+   * otherwise gathered leaves a required residence policy short of its level. Fewer
+   * referrals to a desk, at the price of a disclosure and usually a charge nobody at the
+   * counter chose. A jurisdiction opts in to that here, where it can be read.
+   *
+   * Under either, an applicant whose other evidence already meets the policy is not
+   * disclosed to anybody unless the request asks.
+   */
+  ask: z.enum(['on_request', 'when_short']).default('on_request'),
   authorities: z.array(addressAuthoritySchema).default([]),
 });
 

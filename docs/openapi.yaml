@@ -3907,8 +3907,9 @@ components:
           $ref: '#/components/schemas/AddressCheck'
           description: >-
             Ask the jurisdiction's address authorities about this applicant. May be an empty
-            object. Absent, an authority is asked only when the evidence otherwise gathered
-            leaves a required policy short of its level.
+            object. Absent, no authority is asked, unless the jurisdiction set
+            `addressVerification.ask: when_short` and the evidence otherwise gathered leaves a
+            required policy short of its level.
         phone:
           type: string
           pattern: '^\+?[0-9]{6,20}$'

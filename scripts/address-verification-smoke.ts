@@ -130,6 +130,8 @@ type Over = {
   residence?: Record<string, unknown>;
   binding?: Record<string, unknown>;
   authorities?: AddressAuthorityConfig[];
+  /** When an authority is asked. The fixtures opt in to `when_short` unless a test says otherwise. */
+  ask?: 'on_request' | 'when_short';
   selfService?: Record<string, unknown>;
 };
 
@@ -168,7 +170,7 @@ function raw(issuerDid: string, over: Over = {}): Record<string, unknown> {
       context: ['https://www.w3.org/ns/credentials/v2'],
       appealPath: 'Residency Appeals Office, within 30 days',
     },
-    addressVerification: { authorities: over.authorities ?? [] },
+    addressVerification: { ask: over.ask ?? 'when_short', authorities: over.authorities ?? [] },
     enrolment: { selfService: over.selfService ?? {} },
     subnationalUnits: [
       { code: 'KT', name: 'Katsina', parent: 'NG', level: 'state' },
@@ -427,8 +429,21 @@ async function main() {
     check('  nor where binding is optional and none was achieved, even on request',
       lookupOnly.calls.length === 0 && unboundOptional.status === 'rejected', why(unboundOptional));
 
+    console.log('  when an authority is asked is the jurisdiction\'s choice:');
+    const defaulted = parseCountryConfig({ ...raw(issuerDid, { authorities: [REGISTER] }), addressVerification: { authorities: [REGISTER] } });
+    check('  undeclared, it is on request only', defaulted.addressVerification.ask === 'on_request');
+    const onRequest = standIn(() => yes());
+    const notAsked = await build(defaulted, onRequest.impl).residency.issue(defaulted, desk);
+    check('  on request only: short of the level and not asked for, nobody is asked',
+      onRequest.calls.length === 0 && notAsked.status === 'rejected' && notAsked.addressChecks === undefined, why(notAsked));
+    const requested = await build(defaulted, onRequest.impl).residency.issue(defaulted, { ...desk, addressVerification: {} });
+    check('  on request only: asked for, the authority is asked and its answer issues',
+      onRequest.calls.length === 1 && requested.status === 'issued', why(requested));
+    const bad = loads({ ...raw(issuerDid), addressVerification: { ask: 'always' } });
+    check('  a value that is neither is refused at load', bad !== null);
+
     const issued = await b.residency.issue(cfg, desk);
-    check('short of the level, the authority is asked and its answer issues', issued.status === 'issued' && svc.calls.length === 1, why(issued));
+    check('where the jurisdiction opts in, short of the level the authority is asked and its answer issues', issued.status === 'issued' && svc.calls.length === 1, why(issued));
     if (issued.status === 'issued') {
       const r = issued.record.residence;
       check('  at the method’s ceiling, as that method', r.assuranceLevel === 'RAL2' && r.method === 'address_register_match');

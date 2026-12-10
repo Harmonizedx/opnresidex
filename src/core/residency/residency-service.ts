@@ -756,7 +756,9 @@ export class ResidencyService {
     // not already on the register, and the question is about somebody shown to own the
     // identifiers being sent. Where binding is optional and none was achieved, nobody is
     // asked -- a lookup anyone could pass is not grounds to disclose that identifier to a
-    // third party, or to attach that authority's answer to whoever typed it. Asked when the
+    // third party, or to attach that authority's answer to whoever typed it. WHEN is the
+    // jurisdiction's choice (`addressVerification.ask`): by default only when the request
+    // asks; where it opts in, also when the evidence falls short. Read below as: asked when the
     // request says to, or when what was gathered leaves a required policy short of its level;
     // an applicant whose other evidence already suffices is not disclosed to a third party
     // for nothing. An ordinary dwelling only -- a reference address or no fixed abode needs a
@@ -770,7 +772,7 @@ export class ResidencyService {
       authorities.length > 0 &&
       binding.method !== 'none' &&
       (declaredResidence.mode ?? 'dwelling') === 'dwelling' &&
-      (req.addressVerification != null || shortOfLevel)
+      (req.addressVerification != null || (cfg.addressVerification.ask === 'when_short' && shortOfLevel))
     ) {
       addressChecks = [];
       for (const authority of authorities) {

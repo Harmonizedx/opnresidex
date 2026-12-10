@@ -286,6 +286,7 @@ lists it.
 
 ```yaml
 addressVerification:
+  ask: on_request                            # on_request (default) | when_short
   authorities:
     - id: population-register
       provider: GENERIC_HTTP
@@ -309,8 +310,9 @@ residency:
 
 What the authority attests decides which method its answer becomes, so a phone seen at a place
 and a register entry in the person's name are never the same evidence. An authority is asked only
-after ownership of the identity is established, and only when the request asks for the check or the
-evidence already gathered falls short. Its answer must name the claimed unit, carry a date and,
+about an applicant who has been bound to the identity. By default (`ask: on_request`) it is asked
+only when the enrolment request asks for the check; with `ask: when_short` it is also asked,
+unprompted, when the evidence already gathered falls short of a required level. Its answer must name the claimed unit, carry a date and,
 under address anchoring, confirm the address; an error or a timeout is never a match and never a
 refusal on its own. A location capture is forwarded to the authority and stored nowhere. Evidence
 of either authority method typed into a request is discarded. On the self-service channel an

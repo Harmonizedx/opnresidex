@@ -227,10 +227,18 @@ a method corroborates itself, is refused at load.
   is lower. This is ADR-0019 section 9, with that last clause added so a jurisdiction that
   lowered the method for its desk is not refused at load.
 
-An authority is asked when the request carries an `addressVerification` object, or when the
-evidence already gathered leaves a required policy short of its level. It is not asked for
-an applicant whose other evidence already suffices: a check is a disclosure to a third
-party and often a charge, and neither is owed for nothing.
+**When an authority is asked is the jurisdiction's declaration**, `addressVerification.ask`:
+
+- `on_request`, the default. Only when the enrolment request carries an
+  `addressVerification` object. Nothing about an applicant leaves the deployment unless the
+  operator, or the applicant on the self-service channel, asked for the check.
+- `when_short`. On request, and also by the software alone when the evidence already
+  gathered leaves a required policy short of its level. Fewer people are sent to a desk, and
+  the price is a disclosure nobody at the counter chose.
+
+The default is the cautious one because a check is a disclosure to a third party and often a
+charge. Under either value an applicant whose other evidence already suffices is not
+disclosed to anybody unless the request asks.
 
 ### 7. What is sent, and what is kept
 
@@ -341,8 +349,10 @@ that.
   `observed_presence` over an authority asked only about a reference.
 - On self-service, with `accepts` empty no authority is asked; with a method listed its
   answer counts; a `geospatial_match` there yields at most `locationCeiling`.
-- An authority is not asked when the gathered evidence already meets the policy and the
-  request did not ask for a check.
+- With `ask` undeclared it is `on_request`: an applicant short of the level is not disclosed
+  to an authority unless the request asks. With `when_short` the authority is asked without
+  a request. Under either, it is not asked when the gathered evidence already meets the
+  policy and the request did not ask. Any other value fails configuration load.
 - After an enrolment that used a location capture, no coordinate is present in the stored
   record, the issued credential or the result the audit entry is written from.
 - The record carries the authority's name and reference, erasure destroys the reference,

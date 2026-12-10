@@ -6804,7 +6804,7 @@ export interface components {
             residenceMode?: "dwelling" | "reference_address" | "no_fixed_abode";
             /** @description The address claimed. Required where the jurisdiction anchors residency on addresses (`residence.anchor: address`), ignored where it anchors on units. */
             address?: components["schemas"]["ResidenceAddress"];
-            /** @description Ask the jurisdiction's address authorities about this applicant. May be an empty object. Absent, an authority is asked only when the evidence otherwise gathered leaves a required policy short of its level. */
+            /** @description Ask the jurisdiction's address authorities about this applicant. May be an empty object. Absent, no authority is asked, unless the jurisdiction set `addressVerification.ask: when_short` and the evidence otherwise gathered leaves a required policy short of its level. */
             addressVerification?: components["schemas"]["AddressCheck"];
             /** @description The applicant's contact number. Only an E.164 value (`+` followed by 7-15 digits) is kept; anything else passes validation and is silently discarded. Stored as a hash for USSD matching, and as ciphertext only under `contactDirectory.mode: encrypted`. Never written to the credential, the audit log or any response. */
             phone?: string;

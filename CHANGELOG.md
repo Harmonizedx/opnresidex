@@ -25,9 +25,10 @@ link between the person and the address or unit, default ceiling `RAL2`), `obser
 `geospatial_match`. The two new methods are not in the default `acceptedMethods`, and evidence
 of either supplied in a request is discarded.
 
-An authority is asked only after ownership of the identity is established, and only when the
-request carries `addressVerification` or the gathered evidence leaves a required policy short
-of its level. Its answer is held to the residence policy like any evidence, and a failure is
+An authority is asked only about an applicant who has been bound to the identity. When is
+the jurisdiction's choice, `addressVerification.ask`: `on_request` (the default) asks only
+when the request carries `addressVerification`; `when_short` also asks, unprompted, when the
+gathered evidence leaves a required policy short of its level. Its answer is held to the residence policy like any evidence, and a failure is
 never a match. `residency.residence.corroboration` lets a jurisdiction declare that a method
 reaches a higher ceiling when a second, different method also qualifies; without it,
 evaluation is unchanged. On the self-service channel an authority counts only for the methods
