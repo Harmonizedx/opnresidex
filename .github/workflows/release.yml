@@ -114,7 +114,7 @@ jobs:
       - name: Checksums
         run: sha256sum sbom.cyclonedx.json ACCEPTANCE-CRITERIA.txt "$ARCHIVE" > SHA256SUMS
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # sign-blob for the files; the image is signed by digest in the `image` job below,
       # because cosign signs images IN a registry and this job has nothing in one yet.
@@ -260,7 +260,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Scan the image for vulnerabilities
-        uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: ${{ env.IMAGE }}:scan
           fail-build: true
@@ -291,7 +291,7 @@ jobs:
           sbom: true
           cache-from: type=gha
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: startsWith(github.ref, 'refs/tags/')
 
       # By digest, not by tag. A tag can be moved; a digest is the bytes.
