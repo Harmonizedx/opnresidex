@@ -37,6 +37,7 @@ import { PlatformService } from '../platform/platform.service';
 import {
   ApplicationReferenceDto,
   ApproveApplicationDto,
+  StartAddressCheckDto,
   RejectApplicationDto,
   RequestEvidenceDto,
   SubmitApplicationDto,
@@ -314,7 +315,14 @@ export class ApplicationsController {
 
     if (result.status !== 'conflict' && result.status !== 'challenge') {
       observeIssuance({
-        status: result.status === 'approved' ? 'issued' : result.status === 'already_enrolled' ? 'exists' : 'rejected',
+        status:
+          result.status === 'approved'
+            ? 'issued'
+            : result.status === 'already_enrolled'
+              ? 'exists'
+              : result.status === 'evidence_pending'
+                ? 'pending'
+                : 'rejected',
         reason: result.status === 'rejected' ? result.reason : undefined,
         unit: application.subnationalUnit,
         unitIsDeclared: cfg.subnationalUnits.some((u) => u.code === application.subnationalUnit),
@@ -344,7 +352,7 @@ export class ApplicationsController {
         addressChecks:
           result.status === 'approved'
             ? result.issued.addressChecks
-            : result.status === 'rejected'
+            : result.status === 'rejected' || result.status === 'evidence_pending'
               ? result.addressChecks
               : undefined,
       },
@@ -382,6 +390,13 @@ export class ApplicationsController {
           credentialJwt: result.issued.credentialJwt,
         };
       }
+      case 'evidence_pending':
+        // Nothing was decided and nothing is sent to the applicant: there is no news yet.
+        return {
+          status: 'evidence_pending',
+          application: view(result.application),
+          reason: 'ADDRESS_CHECK_PENDING',
+        };
       case 'already_enrolled':
         return { status: 'already_enrolled', application: view(result.application), residentId: result.residentId };
       case 'rejected':
@@ -396,6 +411,70 @@ export class ApplicationsController {
           reference: result.reference,
           appealPath: result.appealPath,
         };
+    }
+  }
+
+  /**
+   * Begin an address check that takes time, with the applicant present (ADR-0025).
+   *
+   * Registrar, like an approval, and for the same reason: it asks an outside authority about
+   * a person. The references stay on the application; the response says which authorities
+   * began a check and which could not, and never carries a reference or a location.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Post(':id/address-check')
+  @HttpCode(HttpStatus.OK)
+  async startAddressCheck(
+    @Req() req: RequestWithOperator,
+    @Param('id') id: string,
+    @Body() body: StartAddressCheckDto,
+  ) {
+    const operator = requireOperator(req);
+    const { application, cfg } = await this.load(id);
+    const actor = operatorActor(operator);
+
+    let result;
+    try {
+      result = await this.platform.getApplications().startAddressCheck(cfg, id, {
+        identifiers: body.identifiers,
+        challengeRef: body.challengeRef,
+        binding: body.binding,
+        location: body.location,
+        startedBy: actor,
+      });
+    } catch (e) {
+      throw e instanceof ProviderNotConfiguredError ? new ServiceUnavailableException(e.message) : e;
+    }
+
+    const started = result.status === 'started' ? result.checks.map((c) => ({ authority: c.authority, kind: c.kind })) : [];
+    const notStarted = result.status === 'started' || result.status === 'not_started' ? result.notStarted : [];
+    await this.platform.getAudit().record({
+      action: 'enrolment.application.address-check',
+      actor,
+      target: id,
+      countryCode: cfg.countryCode,
+      outcome: result.status === 'started' ? 'success' : 'failure',
+      metadata: {
+        status: result.status,
+        subnationalUnit: application.subnationalUnit,
+        // Beginning a check is a disclosure to a third party, so who was asked is on the
+        // record. The authority's reference and any location capture are not.
+        started,
+        notStarted,
+        reason: result.status === 'not_started' || result.status === 'conflict' ? result.reason : undefined,
+      },
+    });
+
+    switch (result.status) {
+      case 'conflict':
+        throw conflict(result.reason);
+      case 'challenge':
+        return { status: 'challenge', challenge: result.challenge };
+      case 'not_started':
+        return { status: 'not_started', reason: result.reason, notStarted };
+      case 'started':
+        return { status: 'started', application: view(result.application), started, notStarted };
     }
   }
 
@@ -484,6 +563,9 @@ function view(a: EnrolmentApplication) {
     expiresAt: a.expiresAt,
     residentId: a.residentId,
     refusalReference: a.refusalReference,
+    // Which address checks are under way, for the officer. Not the authority's reference:
+    // that is its handle for the applicant, and no screen needs it.
+    addressChecks: a.addressChecks?.map((c) => ({ authority: c.authority, kind: c.kind, startedAt: c.startedAt })),
     history: a.history,
   };
 }

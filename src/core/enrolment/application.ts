@@ -3,11 +3,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { CountryConfig } from '../config/country-config';
 import { ApplicantBinding } from '../proofing/binding';
 import { ResidenceAddress } from '../proofing/address';
-import { AddressCheckInput } from '../proofing/address-authority';
+import { AddressCheckInput, AddressVerdictKind, LocationSample } from '../proofing/address-authority';
 import { ResidenceEvidence, ResidenceMode } from '../proofing/residence';
 import { generateTranscribableReference } from '../residency/refusal';
 import {
   AddressCheckRecord,
+  StartedAddressCheck,
   IssueResidencyResult,
   ResidencyService,
   validateSubnationalUnit,
@@ -125,7 +126,25 @@ export interface EnrolmentApplication {
   residentId?: string;
   /** Set on rejection: the refusal record the applicant contests it with. */
   refusalReference?: string;
+  /**
+   * The address checks begun for this application and still to be asked about (ADR-0025).
+   * Kept so an officer does not carry references between systems: on approval they are
+   * supplied to the engine. Nothing an authority SAID is kept here, only that it was asked.
+   */
+  addressChecks?: ApplicationAddressCheck[];
   history: ApplicationEvent[];
+}
+
+/** One address check begun for an application. */
+export interface ApplicationAddressCheck {
+  /** The jurisdiction's `id` for the authority. */
+  authorityId: string;
+  /** The authority's name. */
+  authority: string;
+  kind: AddressVerdictKind;
+  /** The authority's reference for the check: its handle for the applicant. */
+  reference: string;
+  startedAt: string;
 }
 
 export interface ApplicationListQuery {
@@ -184,6 +203,8 @@ export interface ApplicationTransition {
   event: ApplicationEvent;
   residentId?: string;
   refusalReference?: string;
+  /** Address checks begun in this step, appended to those the application already holds. */
+  addressChecks?: ApplicationAddressCheck[];
   /** The claim this transition completes. Without it, a held application cannot be moved. */
   lockToken?: string;
 }
@@ -245,6 +266,9 @@ export class InMemoryApplicationStore implements ApplicationStore {
     };
     if (patch.residentId) next.residentId = patch.residentId;
     if (patch.refusalReference) next.refusalReference = patch.refusalReference;
+    if (patch.addressChecks?.length) {
+      next.addressChecks = [...(current.addressChecks ?? []), ...patch.addressChecks];
+    }
     this.byId.set(id, next);
     return clone(next);
   }
@@ -278,7 +302,9 @@ export class InMemoryApplicationStore implements ApplicationStore {
 }
 
 function clone(a: EnrolmentApplication): EnrolmentApplication {
-  return { ...a, address: a.address ? { ...a.address, lines: [...a.address.lines] } : undefined, history: a.history.map((e) => ({ ...e })) };
+  const copy: EnrolmentApplication = { ...a, address: a.address ? { ...a.address, lines: [...a.address.lines] } : undefined, history: a.history.map((e) => ({ ...e })) };
+  if (a.addressChecks) copy.addressChecks = a.addressChecks.map((c) => ({ ...c }));
+  return copy;
 }
 
 /** The per-identifier attempt count, shared with self-enrolment's store. */
@@ -343,7 +369,37 @@ export type ApproveApplicationResult =
     }
   /** The identity source wants another factor first. Nothing has changed. */
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
+  /**
+   * Nothing was decided: an address check that was asked about has not finished and the
+   * evidence does not otherwise meet the policy. The application waits in EVIDENCE_PENDING.
+   * No refusal is recorded (ADR-0025).
+   */
+  | { status: 'evidence_pending'; application: EnrolmentApplication; addressChecks: AddressCheckRecord[] }
   /** The officer's request could not be acted on. Nothing has changed. */
+  | { status: 'conflict'; reason: ApplicationConflict };
+
+/** What an officer brings to starting an address check: the same proof an approval needs. */
+export interface StartAddressCheckRequest {
+  /** The identifier, presented again by the applicant, plus any proof the source needs. */
+  identifiers: Record<string, string>;
+  challengeRef?: string;
+  binding?: ApplicantBinding;
+  /** A location capture, for an authority whose check begins from one. Kept nowhere. */
+  location?: LocationSample;
+  /** The officer, as an operator actor. */
+  startedBy: string;
+}
+
+export type StartAddressCheckResult =
+  | {
+      status: 'started';
+      application: EnrolmentApplication;
+      checks: StartedAddressCheck[];
+      notStarted: AddressCheckRecord[];
+    }
+  /** No check began. The application is unchanged. */
+  | { status: 'not_started'; reason: string; notStarted: AddressCheckRecord[] }
+  | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
   | { status: 'conflict'; reason: ApplicationConflict };
 
 export type ApplicationConflict =
@@ -542,6 +598,76 @@ export class ApplicationService {
   }
 
   /**
+   * An officer begins an address check that takes time, with the applicant present (ADR-0025).
+   *
+   * The same proof an approval needs: the identifier presented again, which must be the one
+   * the application was made for, and whatever binds the applicant to it. The engine then
+   * verifies and binds exactly as it would to decide, and asks each eligible authority that
+   * can be started to begin. The references are kept on the application, which moves to
+   * EVIDENCE_PENDING. Nothing is decided.
+   */
+  async startAddressCheck(
+    cfg: CountryConfig,
+    id: string,
+    req: StartAddressCheckRequest,
+  ): Promise<StartAddressCheckResult> {
+    this.assertEnabled(cfg);
+    const open = await this.openForDecision(id);
+    if (typeof open === 'string') return { status: 'conflict', reason: open };
+    if (open.countryCode !== cfg.countryCode) return { status: 'conflict', reason: 'UNKNOWN_APPLICATION' };
+
+    const keys = declaredIdentifierKeys(cfg);
+    if (keys.some((k) => typeof req.identifiers[k] !== 'string' || !req.identifiers[k].trim())) {
+      return { status: 'conflict', reason: 'MISSING_IDENTIFIER' };
+    }
+    if (this.identifierHash(cfg, req.identifiers) !== open.identifierHash) {
+      return { status: 'conflict', reason: 'IDENTIFIER_DOES_NOT_MATCH_APPLICATION' };
+    }
+
+    // Claimed for the same reason an approval is: two officers must not both begin a check,
+    // and an approval must not run while one is being begun.
+    const lockToken = randomUUID();
+    const claimedAt = this.now();
+    const claimed = await this.store.claim(open.id, OPEN_APPLICATION_STATUSES, {
+      token: lockToken,
+      now: claimedAt,
+      until: new Date(claimedAt.getTime() + DECISION_CLAIM_MS),
+    });
+    if (!claimed) return { status: 'conflict', reason: 'DECIDED_BY_ANOTHER_OFFICER' };
+
+    let result;
+    try {
+      result = await this.residency.startAddressChecks(cfg, {
+        subnationalUnit: open.subnationalUnit,
+        residenceMode: open.residenceMode,
+        address: open.address,
+        identifiers: req.identifiers,
+        challengeRef: req.challengeRef,
+        binding: req.binding,
+        addressVerification: req.location ? { location: req.location } : undefined,
+        context: { applicationId: open.id },
+      });
+    } catch (e) {
+      await this.store.release(open.id, lockToken);
+      throw e;
+    }
+    if (result.status !== 'started') {
+      await this.store.release(open.id, lockToken);
+      return result;
+    }
+
+    const at = this.now().toISOString();
+    const moved = await this.store.transition(open.id, OPEN_APPLICATION_STATUSES, {
+      status: 'EVIDENCE_PENDING',
+      event: { status: 'EVIDENCE_PENDING', by: req.startedBy, at, note: 'ADDRESS_CHECK_STARTED' },
+      addressChecks: result.checks.map((c) => ({ ...c, startedAt: at })),
+      lockToken,
+    });
+    if (!moved) return { status: 'conflict', reason: 'DECIDED_BY_ANOTHER_OFFICER' };
+    return { status: 'started', application: moved, checks: result.checks, notStarted: result.notStarted };
+  }
+
+  /**
    * An officer approves, with the applicant present.
    *
    * The identifier is presented again and must be the one the application was made for:
@@ -580,6 +706,15 @@ export class ApplicationService {
     });
     if (!claimed) return { status: 'conflict', reason: 'DECIDED_BY_ANOTHER_OFFICER' };
 
+    // The references of the checks this application began are handed to the engine, so the
+    // officer does not carry them between systems. Holding any is itself a request to ask:
+    // a check was started in order to be asked about. One the officer supplies wins.
+    const started = Object.fromEntries((open.addressChecks ?? []).map((c) => [c.authorityId, c.reference]));
+    const addressVerification: AddressCheckInput | undefined =
+      req.addressVerification || open.addressChecks?.length
+        ? { ...req.addressVerification, references: { ...started, ...req.addressVerification?.references } }
+        : undefined;
+
     let result: IssueResidencyResult;
     try {
       result = await this.residency.issue(cfg, {
@@ -596,7 +731,7 @@ export class ApplicationService {
         binding: req.binding,
         residenceEvidence: req.residenceEvidence,
         proofOfResidence: req.proofOfResidence,
-        addressVerification: req.addressVerification,
+        addressVerification,
         holderId: req.holderId,
         decidedBy: req.decidedBy,
         context: { offline: req.offline === true, applicationId: open.id },
@@ -623,6 +758,17 @@ export class ApplicationService {
         // Only reachable if the claim lapsed mid-enrolment and somebody else then moved it.
         if (!moved) return { status: 'conflict', reason: 'DECIDED_BY_ANOTHER_OFFICER' };
         return { status: 'approved', application: moved, issued: result };
+      }
+      case 'pending': {
+        // Not a decision. The application waits where an application waits for evidence,
+        // and the officer approves again when the authority has finished.
+        const moved = await this.store.transition(open.id, OPEN_APPLICATION_STATUSES, {
+          status: 'EVIDENCE_PENDING',
+          event: { status: 'EVIDENCE_PENDING', by: req.decidedBy, at, note: result.reason },
+          lockToken,
+        });
+        if (!moved) return { status: 'conflict', reason: 'DECIDED_BY_ANOTHER_OFFICER' };
+        return { status: 'evidence_pending', application: moved, addressChecks: result.addressChecks };
       }
       case 'exists': {
         const moved = await this.store.transition(open.id, OPEN_APPLICATION_STATUSES, {

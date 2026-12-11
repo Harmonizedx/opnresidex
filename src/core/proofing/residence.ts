@@ -64,7 +64,11 @@ export type ResidenceEvidenceMethod =
   | 'address_register_match'
   /** An outside authority observed a device at the place repeatedly over a period. Evidence
    *  about a device, so it is capped low by default. Produced only by an address authority. */
-  | 'observed_presence';
+  | 'observed_presence'
+  /** An outside authority's agent visited the address and confirmed the person lives there
+   *  (ADR-0025). Not `authority_attestation`: the visitor is not an attester this
+   *  jurisdiction accepts, and no officer of it was involved. Produced only by an authority. */
+  | 'agent_visit';
 
 /**
  * The methods that mean "an outside authority answered". They enter evaluation only through
@@ -74,6 +78,7 @@ export type ResidenceEvidenceMethod =
 export const AUTHORITY_ONLY_METHODS: readonly ResidenceEvidenceMethod[] = [
   'address_register_match',
   'observed_presence',
+  'agent_visit',
 ];
 
 /**
@@ -174,6 +179,7 @@ export const DEFAULT_METHOD_CEILING: Record<ResidenceEvidenceMethod, ResidenceAs
   address_register_match: 'RAL2',
   // What was observed is a phone. A jurisdiction with grounds to count it for more says so.
   observed_presence: 'RAL1',
+  agent_visit: 'RAL2',
 };
 
 /**

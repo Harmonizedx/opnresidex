@@ -129,7 +129,10 @@ export class SelfEnrolmentController {
 
     const unit = internal.subnationalUnit;
     observeIssuance({
-      status: outcome.status === 'issued' || outcome.status === 'exists' ? outcome.status : 'rejected',
+      status:
+        outcome.status === 'issued' || outcome.status === 'exists' || outcome.status === 'pending'
+          ? outcome.status
+          : 'rejected',
       reason:
         outcome.status === 'refused'
           ? outcome.reason

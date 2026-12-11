@@ -292,7 +292,7 @@ function main() {
   {
     const dir = join(process.cwd(), 'config/examples/address-authorities');
     const templates = readdirSync(dir).filter((f) => f.endsWith('.yaml'));
-    check('three templates ship, one for each kind of answer', templates.length === 3, templates.join(', '));
+    check('four templates ship, one for each kind of answer', templates.length === 4, templates.join(', '));
     const kinds: string[] = [];
     for (const file of templates) {
       const template = loadYaml(readFileSync(join(dir, file), 'utf8')) as {
@@ -310,8 +310,8 @@ function main() {
       check(`${file} loads as part of a configuration`, problem === null, problem ?? '');
       check(`  and names no provider: its source is a placeholder`, /^<.*>$/.test(String((template.addressVerification.authorities[0] as { source?: string }).source ?? '')));
     }
-    check('between them they cover the three kinds',
-      ['address_register_match', 'observed_presence', 'geospatial_match'].every((k) => kinds.includes(k)), kinds.join(', '));
+    check('between them they cover the four kinds',
+      ['address_register_match', 'observed_presence', 'geospatial_match', 'agent_visit'].every((k) => kinds.includes(k)), kinds.join(', '));
   }
 
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);

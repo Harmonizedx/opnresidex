@@ -280,8 +280,9 @@ per method in `methodCeiling`:
 | `observed_presence` — an outside authority observed a device at the place over a period | RAL1 |
 | `document`, `authority_attestation`, `geospatial_match` | RAL2 |
 | `address_register_match` — an outside authority holds a link between the person and the address or unit | RAL2 |
+| `agent_visit` — an outside authority's agent visited the address and confirmed the person lives there | RAL2 |
 
-The last two rows of each kind are produced only by an **address authority**
+The `observed_presence`, `address_register_match` and `agent_visit` rows are produced only by an **address authority**
 ([ADR-0022](docs/adr/0022-address-verification-is-a-port-on-every-channel.md)): a population or
 address register, a utility, a provider that observes a device, reached over HTTP and declared in
 configuration. None is declared by default, and neither method is accepted until a jurisdiction
@@ -323,6 +324,16 @@ authority counts only for the methods listed under
 `enrolment.selfService.addressVerification.accepts`, which is empty by default. No adapter for a
 named commercial provider ships, and none has been tested: `GENERIC_HTTP` is exercised against a
 local stand-in (`npm run smoke:address-verification`).
+
+Some of these services take days: a visit has to happen, a phone has to be observed. An authority
+may therefore declare a `start` block (how a check is begun, and where its reference is in the
+response) and a `pendingFlag` (how it says "not yet")
+([ADR-0025](docs/adr/0025-an-address-check-may-take-days.md)). A pending answer is neither a match
+nor a refusal: if the other evidence meets the policy the enrolment proceeds, and if it does not the
+engine returns `pending` and records no refusal. With applications enabled, an officer begins a
+check on `POST /enrolment/applications/{id}/address-check`; the application keeps the reference,
+waits in `EVIDENCE_PENDING`, and is approved once the result is in. There is no webhook and no
+background polling: a result is asked for when an officer approves.
 
 With `recencyDays` set, evidence that is older than that — or carries no date at all — is capped at
 RAL1 and cannot reach the higher levels. Separately from how *strong* the proof is, a jurisdiction

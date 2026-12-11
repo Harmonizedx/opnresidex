@@ -15,7 +15,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsStringRecord } from '../../common/dto/is-string-record.validator';
-import { AddressCheckDto } from '../../common/dto/address-check.dto';
+import { AddressCheckDto, LocationSampleDto } from '../../common/dto/address-check.dto';
 import { ApplicantBinding } from '../../core/proofing/binding';
 import { RESIDENCE_MODES, ResidenceEvidence, ResidenceMode } from '../../core/proofing/residence';
 
@@ -156,6 +156,33 @@ export class ApproveApplicationDto {
   @ValidateNested()
   @Type(() => AddressCheckDto)
   addressVerification?: AddressCheckDto;
+}
+
+/**
+ * Body for `POST /enrolment/applications/{id}/address-check`: begin an address check that
+ * takes time (ADR-0025). The same proof an approval needs, because beginning a check asks an
+ * outside authority about the applicant: the identifier presented again, and what binds the
+ * applicant to it.
+ */
+export class StartAddressCheckDto {
+  /** The identifier, presented again by the applicant. Must match the application. */
+  @IsStringRecord()
+  identifiers!: Record<string, string>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  challengeRef?: string;
+
+  @IsOptional()
+  @Allow()
+  binding?: ApplicantBinding;
+
+  /** A location capture, for an authority whose check begins from one. Stored nowhere. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LocationSampleDto)
+  location?: LocationSampleDto;
 }
 
 export class RejectApplicationDto {

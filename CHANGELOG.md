@@ -14,6 +14,33 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ### Added
 
+**Address checks that take days, and a visit as its own kind of answer (ADR-0025).** Both
+are optional, and a jurisdiction that uses neither is unchanged.
+
+An address authority may attest `agent_visit`: its agent visited the address and confirmed
+the person lives there (default ceiling `RAL2`). Like the other authority methods it is not
+accepted until a jurisdiction lists it, cannot be typed into a request, and leaves the
+decision recorded as automated unless a person bound the applicant.
+
+An authority may declare `start`, how a check is begun and where its reference is in the
+response, and `response.pendingFlag`, how it says "not yet". A pending answer is neither a
+match nor a refusal. Where the evidence otherwise gathered does not meet the policy,
+`POST /residency/issue` and `POST /enrolment/self/complete` return `pending` with
+`ADDRESS_CHECK_PENDING`, and **no refusal is recorded**.
+
+`POST /enrolment/applications/{id}/address-check` (registrar) begins a check with each
+eligible authority that declares `start`. The application keeps the references (one nullable
+column, additive migration) and moves to `EVIDENCE_PENDING`; approval supplies them to the
+engine and returns `evidence_pending` while a result is outstanding. Adds the audit action
+`enrolment.application.address-check` and `addressVerification.references`, keyed by
+authority id.
+
+The self-service channel now refuses, at load, any authority method other than a location
+match whose result request does not name the person: the applicant supplies the reference
+there, so a reference alone could be somebody else's check. There is no webhook and no
+background polling; a result is asked for when an officer approves. A check that was begun
+is not cancelled when its application is withdrawn or expires.
+
 **Enrolment applications: a resident applies, an officer decides (ADR-0021).** Off by
 default, and on in the shipped Nigeria profile. `enrolment.applications.enabled` adds
 `POST /enrolment/applications`, on which a person with no credential submits the unit and

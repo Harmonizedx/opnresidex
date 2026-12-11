@@ -733,6 +733,9 @@ model EnrolmentApplication {
   refusalReference  String?
   // Every transition: who, when, what they said. Appended, never rewritten.
   history           Json
+  // The address checks begun for this application and still to be asked about (ADR-0025):
+  // the authority, the kind of answer, its reference and when it began. NULL until one is.
+  addressChecks     Json?
   // Held while an approval's enrolment runs, so a second officer cannot start another for
   // the same application. Lapses at `lockedUntil`; cleared by every transition.
   lockToken         String?

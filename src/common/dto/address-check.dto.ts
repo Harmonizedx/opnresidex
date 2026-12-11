@@ -14,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsStringRecord } from './is-string-record.validator';
 
 /**
  * A location capture, as a request may carry one (ADR-0022).
@@ -56,6 +57,14 @@ export class AddressCheckDto {
   @IsString()
   @Matches(/^[A-Za-z0-9._:-]{1,256}$/, { message: 'reference is not well-formed' })
   reference?: string;
+
+  /**
+   * References per authority, keyed by the authority's `id`, where more than one check is
+   * under way (ADR-0025). One here wins over `reference`.
+   */
+  @IsOptional()
+  @IsStringRecord()
+  references?: Record<string, string>;
 
   @IsOptional()
   @ValidateNested()

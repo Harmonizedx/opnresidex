@@ -7,6 +7,7 @@ import {
   AssuranceLevel,
   FoundationalProvider,
   FoundationalVerificationInput,
+  FoundationalVerificationResult,
 } from '../foundational/types';
 import {
   VcIssuer,
@@ -236,7 +237,28 @@ export interface AddressCheckRecord {
   kind: AddressVerdictKind;
   matched: boolean;
   reason?: string;
+  /** The authority has not finished. Not a non-match (ADR-0025). */
+  pending?: boolean;
 }
+
+/** A check begun with an authority whose answer takes time (ADR-0025). */
+export interface StartedAddressCheck {
+  /** The jurisdiction's own `id` for the authority, which a later request names it by. */
+  authorityId: string;
+  /** The authority's name, for the record. */
+  authority: string;
+  kind: AddressVerdictKind;
+  /** The authority's reference for the check. */
+  reference: string;
+}
+
+export type StartAddressChecksResult =
+  /** At least one check began. `notStarted` says which authorities could not be asked to. */
+  | { status: 'started'; checks: StartedAddressCheck[]; notStarted: AddressCheckRecord[] }
+  /** None began: no eligible authority can be started, or each one failed. */
+  | { status: 'not_started'; reason: string; notStarted: AddressCheckRecord[] }
+  /** The identity source wants another factor before it will verify. */
+  | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } };
 
 export type IssueResidencyResult =
   | {
@@ -266,6 +288,18 @@ export type IssueResidencyResult =
       ownerAuthenticated?: boolean;
       /** The address authorities asked before this refusal, when any were. */
       addressChecks?: AddressCheckRecord[];
+    }
+  | {
+      /**
+       * Nothing was decided: the evidence gathered does not meet the policy, and an address
+       * authority that was asked has not finished. NOT a refusal, and none is recorded --
+       * a refusal is a decision a person can appeal, and "not yet" is not one (ADR-0025).
+       */
+      status: 'pending';
+      reason: 'ADDRESS_CHECK_PENDING';
+      addressChecks: AddressCheckRecord[];
+      /** Self-service only, as on a rejection: ownership was authenticated by this point. */
+      ownerAuthenticated?: boolean;
     };
 
 /**
@@ -616,67 +650,16 @@ export class ResidencyService {
 
     const selfService = req.channel === 'self_service';
 
-    // 1. Resolve the foundational provider from country config and verify.
-    const provider = this.getProvider(cfg);
-
-    const input: FoundationalVerificationInput = {
-      countryCode: cfg.countryCode,
-      identifiers: req.identifiers,
-      challengeRef: req.challengeRef,
-      context: req.context,
-    };
-
-    const result = await provider.verify(input);
-
-    if (!result.verified) {
-      if (result.pendingChallenge) {
-        return { status: 'challenge', challenge: result.pendingChallenge };
-      }
-      return this.refuseBeforeOwnership(cfg, req, result.reason ?? 'FOUNDATIONAL_REJECTED');
+    // 1-3. Verify against the identity source, hold the result to the assurance floor, and
+    //      establish that the applicant owns the identity. See `verifyAndBind`.
+    const established = await this.verifyAndBind(cfg, req, selfService);
+    if (established.status === 'challenge') {
+      return { status: 'challenge', challenge: established.challenge };
     }
-
-    // 2. Enforce assurance policy.
-    const required = cfg.residency.minAssurance;
-    if (ASSURANCE_RANK[result.assuranceLevel] < ASSURANCE_RANK[required]) {
-      return this.refuseBeforeOwnership(
-        cfg,
-        req,
-        `ASSURANCE_TOO_LOW_${result.assuranceLevel}`,
-        result.identity?.subjectRef,
-      );
+    if (established.status === 'refused') {
+      return this.refuseBeforeOwnership(cfg, req, established.reason, established.subjectRef);
     }
-
-    // 3. Establish applicant -> identity binding.
-    //
-    // A passed foundational check means the identity RECORD is genuine. It does NOT, on
-    // its own, mean the applicant OWNS it -- a lookup anyone with the number could pass is
-    // not owner proof. Combine any binding the provider attested (an OTP to the registered
-    // device, an eID redirect) with any the enrolment channel performed (an agent's
-    // in-person comparison, a face/fingerprint match), take the strongest, and hold it to
-    // this jurisdiction's policy before issuing anything.
-    //
-    // On the self-service channel only the provider's own attestation counts. Nothing in the
-    // request can bind the applicant, because the applicant wrote the request.
-    const binding = selfService
-      ? (result.applicantBinding ?? NO_BINDING)
-      : strongestBinding(result.applicantBinding, req.binding);
-    if (selfService && binding.method !== 'authoritative_authentication') {
-      return this.refuseBeforeOwnership(
-        cfg,
-        req,
-        'SELF_SERVICE_OWNER_NOT_AUTHENTICATED',
-        result.identity?.subjectRef,
-      );
-    }
-    const bindingPolicy = cfg.residency.applicantBinding;
-    if (bindingPolicy.required && !bindingSatisfies(binding, bindingPolicy.acceptedMethods)) {
-      return this.refuseBeforeOwnership(
-        cfg,
-        req,
-        `APPLICANT_BINDING_REQUIRED_${binding.method.toUpperCase()}`,
-        result.identity?.subjectRef,
-      );
-    }
+    const { result, binding } = established;
 
     const identity = result.identity!;
 
@@ -814,6 +797,20 @@ export class ResidencyService {
 
     if (residencePolicy.required && !residence.satisfied) {
       const reason = residence.reason ?? 'PROOF_OF_RESIDENCE_REQUIRED';
+      // "Not yet" is not "no". If what is missing is level, and an authority that was asked
+      // has not finished, nothing has been decided: return that, and write no refusal. A
+      // duration or address reason is different -- no pending answer would change it.
+      if (
+        addressChecks?.some((c) => c.pending) &&
+        (reason === 'PROOF_OF_RESIDENCE_REQUIRED' || reason.startsWith('PROOF_OF_RESIDENCE_BELOW_'))
+      ) {
+        return {
+          status: 'pending',
+          reason: 'ADDRESS_CHECK_PENDING',
+          addressChecks,
+          ...(selfService ? { ownerAuthenticated: true } : {}),
+        };
+      }
       // The policy asks for a level this channel's evidence cannot reach. Say what would
       // reach it -- a desk -- rather than quoting a level the applicant cannot act on. A
       // duration or address reason is left as it is: those the applicant can act on.
@@ -993,6 +990,84 @@ export class ResidencyService {
   }
 
   /**
+   * Steps 1 to 3 of every enrolment decision, and the precondition for asking anybody
+   * outside this deployment about the applicant: the identity source verified the
+   * identifiers, the result meets the jurisdiction's assurance floor, and the applicant has
+   * been bound to the identity as far as the jurisdiction requires.
+   *
+   * Shared by `issue()` and `startAddressChecks()` so that the two cannot come to differ on
+   * what "established" means. It decides nothing and records nothing: the caller turns a
+   * refusal into whatever a refusal is on its path.
+   */
+  private async verifyAndBind(
+    cfg: CountryConfig,
+    req: Pick<IssueResidencyRequest, 'identifiers' | 'challengeRef' | 'context' | 'binding'>,
+    selfService: boolean,
+  ): Promise<
+    | { status: 'established'; result: FoundationalVerificationResult; binding: ApplicantBinding }
+    | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
+    | { status: 'refused'; reason: string; subjectRef?: string }
+  > {
+    // 1. Resolve the foundational provider from country config and verify.
+    const provider = this.getProvider(cfg);
+
+    const input: FoundationalVerificationInput = {
+      countryCode: cfg.countryCode,
+      identifiers: req.identifiers,
+      challengeRef: req.challengeRef,
+      context: req.context,
+    };
+
+    const result = await provider.verify(input);
+
+    if (!result.verified) {
+      if (result.pendingChallenge) return { status: 'challenge', challenge: result.pendingChallenge };
+      return { status: 'refused', reason: result.reason ?? 'FOUNDATIONAL_REJECTED' };
+    }
+
+    // 2. Enforce assurance policy.
+    const required = cfg.residency.minAssurance;
+    if (ASSURANCE_RANK[result.assuranceLevel] < ASSURANCE_RANK[required]) {
+      return {
+        status: 'refused',
+        reason: `ASSURANCE_TOO_LOW_${result.assuranceLevel}`,
+        subjectRef: result.identity?.subjectRef,
+      };
+    }
+
+    // 3. Establish applicant -> identity binding.
+    //
+    // A passed foundational check means the identity RECORD is genuine. It does NOT, on
+    // its own, mean the applicant OWNS it -- a lookup anyone with the number could pass is
+    // not owner proof. Combine any binding the provider attested (an OTP to the registered
+    // device, an eID redirect) with any the enrolment channel performed (an agent's
+    // in-person comparison, a face/fingerprint match), take the strongest, and hold it to
+    // this jurisdiction's policy before issuing anything.
+    //
+    // On the self-service channel only the provider's own attestation counts. Nothing in the
+    // request can bind the applicant, because the applicant wrote the request.
+    const binding = selfService
+      ? (result.applicantBinding ?? NO_BINDING)
+      : strongestBinding(result.applicantBinding, req.binding);
+    if (selfService && binding.method !== 'authoritative_authentication') {
+      return {
+        status: 'refused',
+        reason: 'SELF_SERVICE_OWNER_NOT_AUTHENTICATED',
+        subjectRef: result.identity?.subjectRef,
+      };
+    }
+    const bindingPolicy = cfg.residency.applicantBinding;
+    if (bindingPolicy.required && !bindingSatisfies(binding, bindingPolicy.acceptedMethods)) {
+      return {
+        status: 'refused',
+        reason: `APPLICANT_BINDING_REQUIRED_${binding.method.toUpperCase()}`,
+        subjectRef: result.identity?.subjectRef,
+      };
+    }
+    return { status: 'established', result, binding };
+  }
+
+  /**
    * The address authorities this channel may ask, under this jurisdiction's configuration.
    *
    * A desk may use any declared authority whose method the residence policy accepts. The
@@ -1018,6 +1093,76 @@ export class ResidencyService {
   }
 
   /**
+   * Begin a check with every eligible authority that can be asked to begin one (ADR-0025).
+   *
+   * Starting is asking, so everything that must be true before an authority is asked must
+   * be true here: the identity source verifies the identifiers and the applicant is bound to
+   * the identity, by the same code `issue()` runs. Nothing is decided and nothing is
+   * recorded by this: no residency, no refusal. A caller that needs the references kept
+   * keeps them -- an application does.
+   *
+   * Operator channel only. A person with no fixed abode or a reference address is not asked
+   * about, as in `issue()`: only somebody vouching can establish residence there.
+   */
+  async startAddressChecks(
+    cfg: CountryConfig,
+    req: Pick<
+      IssueResidencyRequest,
+      'identifiers' | 'challengeRef' | 'context' | 'binding' | 'subnationalUnit' | 'address' | 'residenceMode' | 'addressVerification'
+    >,
+  ): Promise<StartAddressChecksResult> {
+    const unitRejection = validateSubnationalUnit(cfg, req.subnationalUnit);
+    if (unitRejection) return { status: 'not_started', reason: unitRejection, notStarted: [] };
+    if ((req.residenceMode ?? 'dwelling') !== 'dwelling') {
+      return { status: 'not_started', reason: 'ADDRESS_CHECK_NOT_FOR_THIS_RESIDENCE_MODE', notStarted: [] };
+    }
+    const established = await this.verifyAndBind(cfg, req, false);
+    if (established.status === 'challenge') return established;
+    if (established.status === 'refused') {
+      return { status: 'not_started', reason: established.reason, notStarted: [] };
+    }
+
+    const startable = this.eligibleAddressAuthorities(cfg, false, established.binding).filter((a) => a.start);
+    if (startable.length === 0) {
+      return { status: 'not_started', reason: 'NO_AUTHORITY_TO_START', notStarted: [] };
+    }
+    const unit = cfg.subnationalUnits.find((u) => u.code === req.subnationalUnit);
+    const checks: StartedAddressCheck[] = [];
+    const notStarted: AddressCheckRecord[] = [];
+    for (const authority of startable) {
+      let started: Awaited<ReturnType<NonNullable<AddressAuthority['start']>>>;
+      try {
+        started = await authority.start!({
+          identifiers: req.identifiers,
+          claimedUnit: req.subnationalUnit,
+          claimedUnitName: unit?.name,
+          address: req.address,
+          location: req.addressVerification?.location,
+        });
+      } catch {
+        started = { started: false, authority: authority.id, reason: 'SERVICE_UNAVAILABLE' };
+      }
+      if (started.started && started.reference) {
+        checks.push({
+          authorityId: authority.id,
+          authority: started.authority,
+          kind: authority.attests,
+          reference: started.reference,
+        });
+      } else {
+        notStarted.push({
+          authority: started.authority,
+          kind: authority.attests,
+          matched: false,
+          reason: started.reason ?? 'NOT_STARTED',
+        });
+      }
+    }
+    if (checks.length === 0) return { status: 'not_started', reason: 'ADDRESS_CHECK_NOT_STARTED', notStarted };
+    return { status: 'started', checks, notStarted };
+  }
+
+  /**
    * Put the question to one authority and turn its answer into evidence, or into nothing.
    *
    * The port's implementations fail closed, and this does not rely on it: an authority that
@@ -1036,7 +1181,9 @@ export class ResidencyService {
         claimedUnit: req.subnationalUnit,
         claimedUnitName: unit?.name,
         address: req.address,
-        reference: req.addressVerification?.reference,
+        // A reference for THIS authority wins over one given for all of them.
+        reference:
+          req.addressVerification?.references?.[authority.id] ?? req.addressVerification?.reference,
         location: req.addressVerification?.location,
       });
       const check: AddressCheckRecord = {
@@ -1045,6 +1192,7 @@ export class ResidencyService {
         matched: verdict.matched,
       };
       if (verdict.reason) check.reason = verdict.reason;
+      if (verdict.pending && !verdict.matched) check.pending = true;
       // The kind is the authority's declared one, whatever an implementation returns: what an
       // answer is worth is decided by what the jurisdiction said this authority attests.
       const evidence = evidenceFromVerdict(

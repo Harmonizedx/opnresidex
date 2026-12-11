@@ -109,6 +109,11 @@ export type SelfEnrolmentOutcome =
       /** Where a person reviews what the software decided (NDPA s.37, GDPR Art.22). */
       humanReview?: { path: string; withinDays?: number };
     }
+  /**
+   * Nothing was decided: an address authority that was asked has not finished (ADR-0025).
+   * Not a refusal, and none is recorded. The applicant enrols again once it has.
+   */
+  | { status: 'pending'; reason: 'ADDRESS_CHECK_PENDING' }
   | { status: 'not_verified' };
 
 export interface SelfEnrolmentCompletion {
@@ -424,6 +429,13 @@ export class SelfEnrolmentService {
       case 'challenge':
         // The source wants another factor. Nothing has been proved.
         return notVerified('SOURCE_REQUIRES_ANOTHER_CHALLENGE', unit);
+      case 'pending':
+        // Ownership was proved and nothing was decided. Said as it is, so the applicant is
+        // not told they were refused for an authority being slow.
+        return {
+          outcome: { status: 'pending', reason: result.reason },
+          internal: { ...base, detail: result.reason, ownerAuthenticated: true, addressChecks: result.addressChecks },
+        };
       case 'rejected':
         if (!result.ownerAuthenticated) return notVerified(result.reason, unit);
         return {

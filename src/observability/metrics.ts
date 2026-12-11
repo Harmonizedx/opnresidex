@@ -96,7 +96,8 @@ export function observeHttpRequest(input: {
   );
 }
 
-export type IssuanceStatus = 'issued' | 'exists' | 'challenge' | 'rejected';
+/** `pending`: nothing was decided, because an address authority has not finished (ADR-0025). */
+export type IssuanceStatus = 'issued' | 'exists' | 'challenge' | 'rejected' | 'pending';
 
 /**
  * The class of a refusal reason, bounded.

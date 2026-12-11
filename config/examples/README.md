@@ -20,8 +20,9 @@ behaviour then protects you rather than blocking you.
 ## Address authority templates
 
 `address-authorities/` holds one template for each kind of answer an address authority can
-give (ADR-0022): a register or account lookup, a device observed at a place over time, and a
-location checked against a unit's boundary. Copy the `addressVerification` block from one into
+give (ADR-0022, ADR-0025): a register or account lookup, a device observed at a place over
+time, a location checked against a unit's boundary, and an agent's visit to the address. The
+visit template also shows how a check that takes days is begun and asked about later. Copy the `addressVerification` block from one into
 your file under `config/countries/`.
 
 They are templates, not profiles for named services. Every URL, field name and response path
