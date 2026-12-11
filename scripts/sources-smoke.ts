@@ -17,6 +17,11 @@ import { parseXml, parseCsv } from '../src/core/foundational/util';
 import { ProviderConfig } from '../src/core/foundational/types';
 import { OidcFoundationalAdapter } from '../src/core/foundational/adapters/oidc.adapter';
 import type { UpstreamOidcClient } from '../src/core/oidc/upstream-oidc';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 let pass = 0;
 let fail = 0;

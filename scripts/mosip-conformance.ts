@@ -20,6 +20,11 @@
  * is a capability a deployment was relying on that has silently stopped working.
  */
 import { execFileSync } from 'node:child_process';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 type Verdict = 'PASS' | 'PARTIAL' | 'FAIL';
 
@@ -136,21 +141,22 @@ async function main() {
     // `if (wallet === 'inji')` here" describes the absence of the very thing being looked
     // for, and flagging it would make the check unable to coexist with its own explanation.
     '| grep -viE ":[0-9]+: *(\\*|//|/\\*)"',
-  ).filter((line) => !line.includes('adapters/mosip-ida.adapter.ts'));
+  );
 
-  // Any non-comment mention outside the IDA adapter and the registry's provider table.
-  const nonComment = grep('(mosip|esignet|inji)', '| grep -viE ":[0-9]+: *(\\*|//|/\\*)"')
-    .filter((line) => !line.startsWith('src/core/foundational/adapters/mosip-ida.adapter.ts'))
-    .filter((line) => !/registry\.ts:\d+:\s*(import|MOSIP_IDA:)/.test(line));
+  // Any non-comment mention at all. The IDA adapter and the `ESIGNET` alias live outside the
+  // core (ADR-0023), so neither needs an exemption here any more, and the registry's provider
+  // table no longer names either.
+  const nonComment = grep('(mosip|esignet|inji)', '| grep -viE ":[0-9]+: *(\\*|//|/\\*)"');
 
   const clean = vendorBranches.length === 0 && nonComment.length === 0;
   record(
     'No MOSIP-specific behaviour in the core',
     clean ? 'PASS' : 'FAIL',
     clean
-      ? 'no control flow anywhere in src/core branches on a MOSIP identifier; outside the IDA ' +
-        'adapter and the provider registry table, MOSIP is named only in comments explaining ' +
-        'why an accommodation exists -- so a deployment with no MOSIP cannot tell this work happened'
+      ? 'no control flow anywhere in src/core branches on a MOSIP identifier; the IDA adapter ' +
+        'lives outside the core and is installed as a module, and in the core MOSIP is named ' +
+        'only in comments explaining why an accommodation exists -- so a deployment with no ' +
+        'MOSIP cannot tell this work happened'
       : `vendor branching: ${vendorBranches.join(' ') || 'none'}; unexplained mentions: ${nonComment.join(' ') || 'none'}`,
     clean ? undefined : 'the integration has become a dependency rather than an option',
   );

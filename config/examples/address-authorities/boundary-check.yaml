@@ -1,0 +1,40 @@
+# Address authority template: one location capture checked against a unit's boundary (ADR-0022).
+#
+# For a service that is given a point and a unit and says whether the point falls inside the
+# unit. Its answer becomes the existing residence method `geospatial_match`. It says where
+# somebody was at one moment, which is why a capture on the self-service channel is capped
+# at RAL1 unless a jurisdiction raises `locationCeiling`.
+#
+# This is a template, not a profile for any named service. Every URL, field and path below
+# is a placeholder. Nothing here has been run against a live service.
+#
+# The capture is passed on the enrolment request as addressVerification.location. It is
+# forwarded to this authority and stored nowhere: not on the record, not in the audit trail,
+# not in the credential.
+#
+# To use: copy the block into your file under config/countries/. This directory is not read
+# at start-up.
+
+addressVerification:
+  ask: on_request
+  authorities:
+    - id: boundary-service
+      provider: GENERIC_HTTP
+      attests: geospatial_match
+      source: <the service's name, as it should read on the record>
+      baseUrl: https://<service-host>
+      request:
+        method: POST
+        path: /<path>
+        bodyTemplate:
+          lat: '{latitude}'
+          lon: '{longitude}'
+          accuracy: '{accuracyMeters}'
+          unit: '{unit}'            # the yes must be about the unit claimed
+      response:
+        matchedFlag: { path: <path.to.inside>, equals: true }
+        asOfPath: <path.to.checked-at>
+
+# residency:
+#   residence:
+#     acceptedMethods: [authority_attestation, geospatial_match]

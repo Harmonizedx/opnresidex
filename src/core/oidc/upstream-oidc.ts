@@ -233,7 +233,7 @@ export function assertUpstreamOidcUsable(
   if (!env[cfg.clientAssertionKeyEnv]) {
     throw new Error(
       `upstreamOidc is configured but ${cfg.clientAssertionKeyEnv} is not set. ` +
-        'private_key_jwt is the only client authentication eSignet accepts, so without that ' +
+        'private_key_jwt is the only client authentication this profile uses, so without that ' +
         'key no token request can be signed and no resident could ever sign in. Set it, or ' +
         'remove the upstreamOidc block.',
     );

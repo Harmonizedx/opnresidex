@@ -1,0 +1,57 @@
+# Address authority template: a device observed at a place over time (ADR-0022).
+#
+# For a provider that collects location from the applicant's own phone across days and
+# attests that the phone dwells at the place. Its answer becomes the residence method
+# `observed_presence`, whose default ceiling is RAL1: what was observed is a phone, and
+# nobody without a smartphone can use it. Keep an attested route open for them.
+#
+# This is a template, not a profile for any named service. Every URL, field and path below
+# is a placeholder to replace from the provider's own documentation. Nothing here has been
+# run against a live service.
+#
+# Such a check takes days. This software asks for the RESULT: the observation is started
+# with the provider first (in its own app or SDK), and the provider's reference for it is
+# passed on the enrolment request as addressVerification.reference.
+#
+# To use: copy the blocks into your file under config/countries/. This directory is not read
+# at start-up.
+#
+# On the self-service channel the applicant supplies the reference, so the request must ALSO
+# carry a verified identifier, or the configuration is refused at load: a reference alone
+# could be somebody else's observation.
+
+addressVerification:
+  ask: on_request
+  authorities:
+    - id: presence-provider
+      provider: GENERIC_HTTP
+      attests: observed_presence
+      source: <the provider's name, as it should read on the record>
+      baseUrl: https://<provider-host>
+      auth:
+        type: bearer
+        secretEnv: PRESENCE_PROVIDER_TOKEN
+      request:
+        method: POST
+        path: /<path>
+        bodyTemplate:
+          reference: '{reference}'
+          id: '{identifier:nationalId}'   # replace nationalId with the key of your verified identifier input
+          unit: '{unit}'
+      response:
+        matchedFlag: { path: <path.to.status>, equals: <the value that means verified> }
+        unitPath: <path.to.unit>
+        asOfPath: <path.to.verified-at>
+        refPath: <path.to.reference>
+
+# residency:
+#   residence:
+#     acceptedMethods: [authority_attestation, observed_presence]
+#     # Optional. Without it observed_presence alone never exceeds its ceiling.
+#     corroboration:
+#       observed_presence: { with: [authority_attestation], ceiling: RAL2 }
+#
+# enrolment:
+#   selfService:
+#     addressVerification:
+#       accepts: [observed_presence]   # empty by default: a desk using it does not open it here

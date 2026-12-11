@@ -16,3 +16,19 @@ secret nobody had set for an example jurisdiction that does not exist.
 
 So: examples that need secrets live here. Copy one in, set its secrets, and the fail-closed
 behaviour then protects you rather than blocking you.
+
+## Address authority templates
+
+`address-authorities/` holds one template for each kind of answer an address authority can
+give (ADR-0022): a register or account lookup, a device observed at a place over time, and a
+location checked against a unit's boundary. Copy the `addressVerification` block from one into
+your file under `config/countries/`.
+
+They are templates, not profiles for named services. Every URL, field name and response path
+in them is a placeholder to fill in from the authority's own documentation, and none has been
+run against a live service. A profile for a named provider is added here only once it has been
+run against that provider's own test environment.
+
+`npm run smoke:adapter-catalogue` loads each template as part of a configuration, so a
+template that the configuration schema would refuse fails the build.
+

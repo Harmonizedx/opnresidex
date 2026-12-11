@@ -25,8 +25,11 @@ credentials, through the federation trust list, rather than as rows in a shared 
 
 Packaged to be registered and reused as a **Digital Public Good (DPG)**: a jurisdiction-neutral open
 core, built first against Nigeria's states and reusable, unchanged, by any country. Nigeria is a
-configuration profile, not the model: six jurisdiction configs and eight foundational adapters ship
-in `config/countries/` and `src/core/foundational/adapters/`, and NIN is one adapter among them.
+configuration profile, not the model: six jurisdiction configs and eight foundational adapters ship.
+Five adapters are about no identity scheme and live in the core (`src/core/foundational/adapters/`);
+the three for particular schemes, NIN among them, live outside it in `src/adapters/` and are
+installed as modules. The core's code names no country and no identity scheme, and the acceptance
+suite fails the build if one appears ([ADR-0023](docs/adr/0023-the-core-names-no-jurisdiction-and-no-identity-scheme.md)).
 
 It turns this flow into infrastructure any state, province, or county can deploy and own:
 

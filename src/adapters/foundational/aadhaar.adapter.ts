@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { GenericRestAdapter } from './generic-rest.adapter';
+import { FoundationalAdapterModule } from '../../core/foundational/adapter-module';
+import { DEFAULT_MAPPING_VERSION } from '../../core/assurance/profiles';
+import { GenericRestAdapter } from '../../core/foundational/adapters/generic-rest.adapter';
 import {
   FoundationalVerificationInput,
   FoundationalVerificationResult,
   ProviderConfig,
-} from '../types';
+} from '../../core/foundational/types';
 
 /**
  * India Aadhaar adapter (illustrative).
@@ -65,3 +67,26 @@ export class AadhaarAdapter extends GenericRestAdapter {
     return super.verify(input);
   }
 }
+
+/**
+ * The illustrative Aadhaar adapter, as the core sees it (ADR-0023). No `ownerAuthentication`:
+ * the adapter here does not issue and verify the source's challenge in a way that meets the
+ * two tests in `core/foundational/owner-authentication.ts`.
+ */
+export const aadhaarAdapterModule: FoundationalAdapterModule = {
+  code: 'IN_AADHAAR',
+  create: (pepper) => new AadhaarAdapter(pepper),
+  assuranceMapping: {
+    providerCode: 'IN_AADHAAR',
+    assuranceValue: 'high',
+    profileId: 'orcs:profile:high',
+    version: DEFAULT_MAPPING_VERSION,
+    issuer: 'Unique Identification Authority of India (UIDAI) — mapping published by the deployment pending UIDAI’s own',
+    verificationMethod:
+      'Aadhaar OTP authentication delivered to the mobile number registered against the Aadhaar number.',
+    limitations: [
+      'Establishes control of the registered mobile number at the moment of authentication, not the physical presence of the holder.',
+      'Says nothing about residence in the issuing jurisdiction.',
+    ],
+  },
+};

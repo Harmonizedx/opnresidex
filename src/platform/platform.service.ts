@@ -3,6 +3,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { join } from 'node:path';
 import { JWK } from 'jose';
 import { CountryConfig, loadCountryConfigs } from '../core/config/country-config';
+import { installShippedAdapters } from '../adapters';
 import { ProviderRegistry } from '../core/foundational/registry';
 import { OidcFoundationalAdapter } from '../core/foundational/adapters/oidc.adapter';
 import { IssuerKey } from '../core/credentials/keystore';
@@ -118,7 +119,9 @@ export class PlatformService implements OnModuleDestroy {
   private upstreamOidc?: UpstreamOidcClient;
   private pepper!: string;
   private identityLinks!: IdentityLinkRegistry;
-  private assurance: AssuranceRegistry = buildDefaultAssuranceRegistry();
+  // Built in init(), after the shipped adapters are installed: their assurance mappings are
+  // read from what is installed when the registry is built (ADR-0023).
+  private assurance!: AssuranceRegistry;
 
   constructor(
     private store: PrismaResidencyStore,
@@ -150,6 +153,11 @@ export class PlatformService implements OnModuleDestroy {
     if (this.initialized) return;
     this.initialized = true;
     const dir = process.env.COUNTRY_CONFIG_DIR ?? join(process.cwd(), 'config/countries');
+    // The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+    // before any configuration is read: whether a source authenticates the owner of an
+    // identifier is checked when a configuration loads, and that answer comes from here.
+    installShippedAdapters();
+    this.assurance = buildDefaultAssuranceRegistry();
     this.configs = loadCountryConfigs(dir);
     this.log.log(`Loaded ${this.configs.size} country config(s): ${[...this.configs.keys()].join(', ')}`);
 
