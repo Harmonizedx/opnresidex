@@ -52,6 +52,7 @@ import {
 import {
   ApplicantBinding,
   NO_BINDING,
+  isBound,
   bindingSatisfies,
   strongestBinding,
 } from '../proofing/binding';
@@ -793,13 +794,12 @@ export class ResidencyService {
     // for nothing. An ordinary dwelling only -- a reference address or no fixed abode needs a
     // person to vouch, and evaluation would discard the answer anyway.
     let addressChecks: AddressCheckRecord[] | undefined;
-    const authorities = this.eligibleAddressAuthorities(cfg, selfService);
+    const authorities = this.eligibleAddressAuthorities(cfg, selfService, binding);
     const shortOfLevel =
       residencePolicy.required &&
       RESIDENCE_LEVEL_RANK[residence.level] < RESIDENCE_LEVEL_RANK[residencePolicy.targetLevel];
     if (
       authorities.length > 0 &&
-      binding.method !== 'none' &&
       (declaredResidence.mode ?? 'dwelling') === 'dwelling' &&
       (req.addressVerification != null || (cfg.addressVerification.ask === 'when_short' && shortOfLevel))
     ) {
@@ -999,8 +999,17 @@ export class ResidencyService {
    * self-service channel may use only the methods the jurisdiction listed for it, which is
    * none by default: a desk using an authority does not open it to a route nobody attends
    * (ADR-0019 s.9, ADR-0022 s.6).
+   *
+   * Nobody may be asked about an applicant who was not bound to the identity (ADR-0022 s.3).
+   * That rule lives here, with the rest of who-may-be-asked, so there is one place that
+   * answers the question and no caller can ask an authority having forgotten it.
    */
-  private eligibleAddressAuthorities(cfg: CountryConfig, selfService: boolean): AddressAuthority[] {
+  private eligibleAddressAuthorities(
+    cfg: CountryConfig,
+    selfService: boolean,
+    binding: ApplicantBinding,
+  ): AddressAuthority[] {
+    if (!isBound(binding)) return [];
     const all = this.addressAuthoritiesFor?.(cfg) ?? [];
     if (all.length === 0) return [];
     const accepted = this.residencePolicyFor(cfg).acceptedMethods;

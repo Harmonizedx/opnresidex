@@ -57,6 +57,11 @@ export const BINDING_RANK: Record<BindingMethod, number> = {
 
 export const NO_BINDING: ApplicantBinding = { method: 'none' };
 
+/** Whether any binding at all was achieved: something tied the applicant to the identity. */
+export function isBound(binding: ApplicantBinding | undefined): boolean {
+  return (binding ?? NO_BINDING).method !== 'none';
+}
+
 /** The stronger of two bindings; ties keep the first argument. */
 export function strongestBinding(a?: ApplicantBinding, b?: ApplicantBinding): ApplicantBinding {
   const x = a ?? NO_BINDING;
