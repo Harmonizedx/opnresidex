@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createPublicKey, createSign } from 'node:crypto';
 import { JWK, base64url } from 'jose';
-import { Signer, SignatureAlg } from '../signer';
+import { Signer, SignatureAlg } from '../../core/credentials/signer';
 
 /**
  * Google Cloud KMS signer: the issuer key lives in Cloud KMS (or Cloud HSM) and signing
