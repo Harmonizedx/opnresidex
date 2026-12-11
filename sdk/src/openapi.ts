@@ -1002,6 +1002,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/enrolment/applications/{id}/address-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin an address check that takes time (registrar)
+         * @description Asks each address authority the jurisdiction declared with a `start` block to begin a check on the applicant, with the applicant present. The body carries what an approval carries for the same reason: the identifier, presented again, and what binds the applicant to it. The identity source verifies before any authority is asked.
+         *
+         *     The authorities' references are kept on the application, which moves to `EVIDENCE_PENDING`. Nothing is decided. Approve the application once the authority has finished; the references are supplied for you.
+         *
+         *     `not_started` leaves the application unchanged: no eligible authority can be started, or each one failed.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["StartAddressCheckRequest"];
+                };
+            };
+            responses: {
+                /** @description The outcome */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["StartAddressCheckResult"];
+                    };
+                };
+                /** @description Malformed body, or a required identifier input is missing */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the registrar role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such application */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `IDENTIFIER_DOES_NOT_MATCH_APPLICATION`, `APPLICATION_NOT_OPEN`, `APPLICATION_EXPIRED` or `DECIDED_BY_ANOTHER_OFFICER`. The application is unchanged. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/enrolment/applications/{id}/reject": {
         parameters: {
             query?: never;
@@ -7528,15 +7619,18 @@ export interface components {
         };
         /** @description A discriminated union on `status`. `issued` carries `residentId`, `credentialJwt` and the full `record`; `exists` carries `residentId` and `record`; `challenge` carries only `challenge`; `rejected` carries `reason` and, when the deployment keeps refusals, `reference` and `appealPath`. */
         IssueResult: {
-            /** @enum {string} */
-            status: "issued" | "exists" | "challenge" | "rejected";
+            /**
+             * @description `pending` means nothing was decided: the evidence does not meet the policy and an address authority that was asked has not finished. `reason` is `ADDRESS_CHECK_PENDING`, `addressChecks` says which, and no refusal is recorded.
+             * @enum {string}
+             */
+            status: "issued" | "exists" | "challenge" | "rejected" | "pending";
             /** @description On `issued` and `exists`. */
             residentId?: string;
             /** @description On `issued` only. */
             credentialJwt?: string;
             /** @description On `issued` and `exists`. The persisted record, returned to the registrar who supplied the data. */
             record?: components["schemas"]["ResidentRecord"];
-            /** @description On `issued` and `rejected`, when an address authority was asked while deciding. */
+            /** @description On `issued`, `rejected` and `pending`, when an address authority was asked while deciding. */
             addressChecks?: components["schemas"]["AddressCheckRecord"][];
             /** @description On `challenge`: the second factor the provider needs before it will answer. */
             challenge?: {
@@ -8199,6 +8293,14 @@ export interface components {
             residentId?: string;
             /** @description Set on rejection. */
             refusalReference?: string;
+            /** @description The address checks begun for this application and still to be asked about. */
+            addressChecks?: {
+                authority: string;
+                /** @enum {string} */
+                kind: "address_register_match" | "observed_presence" | "geospatial_match" | "agent_visit";
+                /** Format: date-time */
+                startedAt: string;
+            }[];
             history: {
                 status: components["schemas"]["ApplicationStatus"];
                 /** @description `applicant`, an operator, or `system` for expiry. */
@@ -8243,6 +8345,45 @@ export interface components {
             application: components["schemas"]["EnrolmentApplication"];
             residentId: string;
         } | components["schemas"]["ApplicationRejected"] | {
+            /** @enum {string} */
+            status: "evidence_pending";
+            application: components["schemas"]["EnrolmentApplication"];
+            /** @enum {string} */
+            reason: "ADDRESS_CHECK_PENDING";
+        } | {
+            /** @enum {string} */
+            status: "challenge";
+            challenge: {
+                type: string;
+                channel: string;
+                challengeRef: string;
+            };
+        };
+        StartAddressCheckRequest: {
+            /** @description The identifier, presented again by the applicant, plus any proof the source needs. */
+            identifiers: {
+                [key: string]: string;
+            };
+            challengeRef?: string;
+            binding?: components["schemas"]["ApplicantBinding"];
+            location?: components["schemas"]["LocationSample"];
+        };
+        StartAddressCheckResult: {
+            /** @enum {string} */
+            status: "started";
+            application: components["schemas"]["EnrolmentApplication"];
+            started: {
+                authority: string;
+                /** @enum {string} */
+                kind: "address_register_match" | "observed_presence" | "geospatial_match" | "agent_visit";
+            }[];
+            notStarted: components["schemas"]["AddressCheckRecord"][];
+        } | {
+            /** @enum {string} */
+            status: "not_started";
+            reason: string;
+            notStarted: components["schemas"]["AddressCheckRecord"][];
+        } | {
             /** @enum {string} */
             status: "challenge";
             challenge: {
@@ -8303,6 +8444,11 @@ export interface components {
             /** @enum {string} */
             status: "exists";
             residentId: string;
+        } | {
+            /** @enum {string} */
+            status: "pending";
+            /** @enum {string} */
+            reason: "ADDRESS_CHECK_PENDING";
         } | {
             /** @enum {string} */
             status: "refused";
@@ -8398,6 +8544,10 @@ export interface components {
         AddressCheck: {
             /** @description The authority's own reference for an observation or capture it already holds. */
             reference?: string;
+            /** @description References per authority, keyed by the authority's `id` in the jurisdiction's configuration, where more than one check is under way. One here wins over `reference`. */
+            references?: {
+                [key: string]: string;
+            };
             location?: components["schemas"]["LocationSample"];
         };
         /** @description One question put to an address authority while deciding. Carries no location. */
@@ -8405,18 +8555,20 @@ export interface components {
             /** @description The authority's name. */
             authority: string;
             /** @enum {string} */
-            kind: "address_register_match" | "observed_presence" | "geospatial_match";
+            kind: "address_register_match" | "observed_presence" | "geospatial_match" | "agent_visit";
             matched: boolean;
+            /** @description The authority has not finished. Not a non-match. */
+            pending?: boolean;
             /** @description Set when not matched: `NO_MATCH`, `INPUT_MISSING`, `TIMEOUT`, `SERVICE_UNAVAILABLE` or `HTTP_<status>`. */
             reason?: string;
         };
         /** @description One piece of proof-of-residence evidence supplied at enrolment. */
         ResidenceEvidence: {
             /**
-             * @description `address_register_match` and `observed_presence` mean an outside address authority answered. Evidence of either method supplied in a request is discarded; only the jurisdiction's configured authority produces them.
+             * @description `address_register_match`, `observed_presence` and `agent_visit` mean an outside address authority answered. Evidence of any of them supplied in a request is discarded; only the jurisdiction's configured authority produces them.
              * @enum {string}
              */
-            method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
+            method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence" | "agent_visit";
             /** @description The subnational unit code this evidence points at, after reconciliation to the deployment's taxonomy. */
             adminUnit?: string;
             /** @description The raw locality string reported, kept for audit. */
@@ -8463,7 +8615,7 @@ export interface components {
                 /** @enum {string} */
                 assuranceLevel: "RAL0" | "RAL1" | "RAL2" | "RAL3";
                 /** @enum {string} */
-                method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
+                method: "self_declared" | "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence" | "agent_visit";
                 unit?: string;
                 address?: components["schemas"]["ResidenceAddress"];
                 asOf?: string;
@@ -8492,7 +8644,7 @@ export interface components {
                  * @description The method of the second piece of evidence, when a corroboration rule raised the level.
                  * @enum {string}
                  */
-                corroboratedBy?: "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence";
+                corroboratedBy?: "register_declared_residence" | "authority_attestation" | "document" | "geospatial_match" | "address_register_match" | "observed_presence" | "agent_visit";
             };
             provisional: boolean;
             /** @description Absent on rows written before the lifecycle existed; always present on new records. */

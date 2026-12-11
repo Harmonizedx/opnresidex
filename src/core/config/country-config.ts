@@ -171,10 +171,16 @@ const residenceMethodEnum = z.enum([
   // a jurisdiction opts in by listing them.
   'address_register_match',
   'observed_presence',
+  'agent_visit',
 ]);
 
 /** The kinds of answer an address authority gives; each is the method of the same name. */
-const addressVerdictKindEnum = z.enum(['address_register_match', 'observed_presence', 'geospatial_match']);
+const addressVerdictKindEnum = z.enum([
+  'address_register_match',
+  'observed_presence',
+  'geospatial_match',
+  'agent_visit',
+]);
 
 const residenceLevelEnum = z.enum(['RAL0', 'RAL1', 'RAL2', 'RAL3']);
 
@@ -960,9 +966,25 @@ const addressAuthoritySchema = z.object({
       headers: z.record(z.string(), z.string()).optional(),
     })
     .optional(),
+  /**
+   * How a check is begun, where the authority's checks take time (ADR-0025). Optional. With
+   * it, `request` is how the result is asked for afterwards, by the `{reference}` this
+   * returned, and must carry that placeholder.
+   */
+  start: z
+    .object({
+      method: z.enum(['POST', 'GET']).default('POST'),
+      path: z.string().default(''),
+      bodyTemplate: z.record(z.string(), z.string()).optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+      referencePath: z.string().min(1),
+    })
+    .optional(),
   response: z
     .object({
       matchedFlag: z.object({ path: z.string(), equals: z.unknown().optional() }),
+      /** Where the authority says "not yet". Read before matchedFlag; never a non-match. */
+      pendingFlag: z.object({ path: z.string(), equals: z.unknown().optional() }).optional(),
       unitPath: z.string().optional(),
       addressConfirmedFlag: z.object({ path: z.string(), equals: z.unknown().optional() }).optional(),
       asOfPath: z.string().optional(),
@@ -1517,20 +1539,25 @@ const countryConfigSchema = z
     // On a route nobody attends the applicant supplies the reference, so an answer about a
     // reference alone could be about anybody's observation -- a neighbour's, say. There the
     // authority must also be told who it is being asked about (ADR-0022 s.3).
-    if (selfAddress.accepts.includes('observed_presence')) {
-      v.addressVerification.authorities.forEach((a, i) => {
-        if (a.attests === 'observed_presence' && !addressAuthorityAsksAboutPerson(a)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['addressVerification', 'authorities', i, 'request'],
-            message:
-              `self-service accepts observed_presence, but address authority "${a.id}" is asked only ` +
-              'about a {reference} the applicant supplies. Its request must also carry an ' +
-              '{identifier:<name>}, or an applicant could present somebody else\'s observation.',
-          });
-        }
-      });
-    }
+    // A location match is the exception: it is about a place, and it is capped for this
+    // channel by locationCeiling for exactly this reason.
+    v.addressVerification.authorities.forEach((a, i) => {
+      if (
+        a.attests !== 'geospatial_match' &&
+        selfAddress.accepts.includes(a.attests) &&
+        a.provider === 'GENERIC_HTTP' &&
+        !addressAuthorityAsksAboutPerson(a)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['addressVerification', 'authorities', i, 'request'],
+          message:
+            `self-service accepts ${a.attests}, but address authority "${a.id}" is asked only ` +
+            'about a {reference} the applicant supplies. Its request must also carry an ' +
+            '{identifier:<name>}, or an applicant could present somebody else\'s check.',
+        });
+      }
+    });
     if (
       selfAddress.locationCeiling != null &&
       RESIDENCE_LEVEL_RANK[selfAddress.locationCeiling] > RESIDENCE_LEVEL_RANK[ceilingOf('geospatial_match')]

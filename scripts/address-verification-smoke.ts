@@ -12,7 +12,7 @@
  * under test and no network is involved. No commercial provider is exercised.
  */
 import { InMemoryStore } from '../src/core/residency/ports';
-import { InMemoryRefusalStore } from '../src/core/residency/refusal';
+import { InMemoryRefusalStore, RefusalRecord } from '../src/core/residency/refusal';
 import { isAutomatedDecider } from '../src/core/residency/decision-mode';
 import { relationshipOf } from '../src/core/residency/lifecycle';
 import { ResidencyService } from '../src/core/residency/residency-service';
@@ -55,7 +55,7 @@ const LAT = 10.523456;
 const LON = 7.438765;
 
 /** A stand-in for the outside service: answers what it is told to, and remembers what it was sent. */
-function standIn(answer: () => { status?: number; body?: unknown; throws?: Error; notJson?: boolean }) {
+function standIn(answer: (url: string, method: string) => { status?: number; body?: unknown; throws?: Error; notJson?: boolean }) {
   const calls: Array<{ url: string; body: Record<string, string> | undefined; headers: Record<string, string> }> = [];
   const impl = (async (url: string | URL | Request, init?: RequestInit) => {
     calls.push({
@@ -63,7 +63,7 @@ function standIn(answer: () => { status?: number; body?: unknown; throws?: Error
       body: init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : undefined,
       headers: (init?.headers ?? {}) as Record<string, string>,
     });
-    const a = answer();
+    const a = answer(String(url), init?.method ?? 'GET');
     if (a.throws) throw a.throws;
     return {
       ok: (a.status ?? 200) >= 200 && (a.status ?? 200) < 300,
@@ -78,6 +78,15 @@ function standIn(answer: () => { status?: number; body?: unknown; throws?: Error
 }
 
 const TODAY = new Date().toISOString();
+
+/** Counts what is written, so "no refusal was recorded" is an assertion and not a hope. */
+class CountingRefusalStore extends InMemoryRefusalStore {
+  saved = 0;
+  async save(record: RefusalRecord): Promise<RefusalRecord> {
+    this.saved++;
+    return super.save(record);
+  }
+}
 
 const REGISTER: AddressAuthorityConfig = {
   id: 'population-register',
@@ -111,6 +120,35 @@ const BOUNDARY: AddressAuthorityConfig = {
   request: { path: '/within', bodyTemplate: { lat: '{latitude}', lon: '{longitude}', unit: '{unit}' } },
   response: { matchedFlag: { path: 'inside' }, asOfPath: 'at' },
 };
+
+/** An authority whose agent visits: a check is begun, is pending, and is confirmed later. */
+const VISIT: AddressAuthorityConfig = {
+  id: 'door-visit',
+  provider: 'GENERIC_HTTP',
+  attests: 'agent_visit',
+  source: 'Field Verification Service',
+  baseUrl: 'https://visits.example',
+  start: { path: '/visits', bodyTemplate: { id: '{identifier:nin}', unit: '{unit}', address: '{addressLines}' }, referencePath: 'visit.id' },
+  request: { method: 'GET', path: '/visits/{reference}' },
+  response: {
+    pendingFlag: { path: 'status', equals: 'scheduled' },
+    matchedFlag: { path: 'status', equals: 'confirmed' },
+    unitPath: 'unit',
+    asOfPath: 'visitedAt',
+  },
+};
+/** The same authority, asked for its result in a way that also names the person. */
+const VISIT_NAMING_PERSON: AddressAuthorityConfig = {
+  ...VISIT,
+  request: { method: 'GET', path: '/visits/{reference}?id={identifier:nin}' },
+};
+/** A stand-in visit service: POST begins a check, GET reports `status` for it. */
+const visitService = (status: () => string) =>
+  standIn((_url, method) =>
+    method === 'POST'
+      ? { body: { visit: { id: 'VISIT-42' } } }
+      : { body: { status: status(), unit: 'KT', visitedAt: TODAY } },
+  );
 
 const yes = (over: Record<string, unknown> = {}) => ({
   body: {
@@ -389,6 +427,7 @@ async function main() {
   // -------------------------------------------------------------------------------------
   const build = (cfg: CountryConfig, fetchImpl?: typeof fetch) => {
     const residents = new InMemoryStore();
+    const refusals = new CountingRefusalStore();
     const residency = new ResidencyService(
       new ProviderRegistry('address-verification-pepper'),
       new VcIssuer(key),
@@ -396,12 +435,12 @@ async function main() {
       () => 'https://example/status/ng.json',
       undefined,
       buildDefaultAssuranceRegistry(),
-      new InMemoryRefusalStore(),
+      refusals,
       undefined,
       undefined,
       fetchImpl ? (c) => buildAddressAuthorities(c.addressVerification.authorities, fetchImpl) : undefined,
     );
-    return { residents, residency };
+    return { residents, residency, refusals };
   };
   const desk = { countryCode: 'NG', subnationalUnit: 'KT', identifiers: { nin: NIN }, binding: { method: 'attended_comparison' as const } };
   const why = (r: { status: string; reason?: string }) => (r.status === 'rejected' ? (r.reason ?? '') : r.status);
@@ -615,6 +654,159 @@ async function main() {
     });
     check('  and a refusal after asking still carries that the authority was asked',
       refused.status === 'rejected' && refused.addressChecks?.length === 1, refused.status);
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\na visit is its own kind of answer, and a check may take days (ADR-0025):');
+  {
+    check('a visit authority whose request names nobody is refused when built',
+      throwsWith(() => new GenericHttpAddressAuthority({ ...VISIT, start: undefined, request: { path: '/v', bodyTemplate: { unit: '{unit}' } } }), /carries no \{identifier/));
+    check('so is one whose START names nobody',
+      throwsWith(() => new GenericHttpAddressAuthority({ ...VISIT, start: { path: '/visits', bodyTemplate: { unit: '{unit}' }, referencePath: 'visit.id' } }), /start request carries no \{identifier/));
+    check('and one that begins a check it could never ask about',
+      throwsWith(() => new GenericHttpAddressAuthority({ ...VISIT, request: { method: 'GET', path: '/visits' } }), /carries no \{reference\}/));
+
+    const question = { identifiers: { nin: NIN }, claimedUnit: 'KT', address: ADDRESS };
+    const svc = visitService(() => 'scheduled');
+    const authority = new GenericHttpAddressAuthority(VISIT, svc.impl);
+    const begun = await authority.start!(question);
+    check('starting begins a check and returns the reference the response names',
+      begun.started && begun.reference === 'VISIT-42' && svc.calls[0].body?.id === NIN && svc.calls[0].body?.address === ADDRESS.lines[0], JSON.stringify(begun));
+    const failed = await new GenericHttpAddressAuthority(VISIT, standIn(() => ({ status: 502 })).impl).start!(question);
+    check('a start that fails starts nothing', !failed.started && failed.reason === 'HTTP_502' && failed.reference === undefined);
+    const nameless = await new GenericHttpAddressAuthority(VISIT, standIn(() => ({ body: { visit: {} } })).impl).start!(question);
+    check('a start that names no reference starts nothing', !nameless.started && nameless.reason === 'NO_REFERENCE');
+    check('an authority with no start block cannot be started', new GenericHttpAddressAuthority(REGISTER, standIn(() => yes()).impl).start === undefined);
+
+    const notYet = await authority.verify({ ...question, reference: 'VISIT-42' });
+    check('"not yet" is pending: not a match, and not a non-match', notYet.pending === true && notYet.matched === false && notYet.reason === 'PENDING', JSON.stringify(notYet));
+    check('  it was asked for by the reference', svc.calls[1].url.endsWith('/visits/VISIT-42'));
+    const done = await new GenericHttpAddressAuthority(VISIT, visitService(() => 'confirmed').impl).verify({ ...question, reference: 'VISIT-42' });
+    check('a confirmed visit matches, as a visit', done.matched && done.kind === 'agent_visit' && !done.pending);
+    const refusedVisit = await new GenericHttpAddressAuthority(VISIT, visitService(() => 'not_found_at_address').impl).verify({ ...question, reference: 'VISIT-42' });
+    check('a visit that did not find them is a non-match, not pending', !refusedVisit.matched && !refusedVisit.pending && refusedVisit.reason === 'NO_MATCH');
+    check('pending yields no evidence', evidenceFromVerdict(notYet, { units: [{ code: 'KT', name: 'Katsina' }] }) === undefined);
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\nat a desk, a pending check decides nothing:');
+  {
+    const visitRaw = { authorities: [VISIT], ask: 'on_request' as const, residence: { acceptedMethods: ['authority_attestation', 'agent_visit'] } };
+    const cfg = parseCountryConfig(raw(issuerDid, visitRaw));
+    const typed = await build(cfg).residency.issue(cfg, { ...desk, residenceEvidence: [{ method: 'agent_visit', reportedUnit: 'KT', asOf: TODAY }] });
+    check('a visit typed into the request is discarded', typed.status === 'rejected' && /BELOW_RAL2_GOT_RAL0/.test(why(typed)), why(typed));
+
+    const waiting = build(cfg, visitService(() => 'scheduled').impl);
+    const pending = await waiting.residency.issue(cfg, { ...desk, addressVerification: { reference: 'VISIT-42' } });
+    check('with the policy otherwise unmet the engine returns pending',
+      pending.status === 'pending' && pending.reason === 'ADDRESS_CHECK_PENDING' && pending.addressChecks[0]?.pending === true, pending.status);
+    check('  and records no refusal: nothing was decided', waiting.refusals.saved === 0);
+
+    const enough = build(cfg, visitService(() => 'scheduled').impl);
+    const issuedAnyway = await enough.residency.issue(cfg, { ...desk, addressVerification: { reference: 'VISIT-42' }, residenceEvidence: [{ method: 'authority_attestation', reportedUnit: 'KT' }] });
+    check('with the policy met by other evidence a pending check does not hold it up',
+      issuedAnyway.status === 'issued' && issuedAnyway.record.residence.method === 'authority_attestation', why(issuedAnyway));
+
+    const no = build(cfg, visitService(() => 'not_found_at_address').impl);
+    const refused = await no.residency.issue(cfg, { ...desk, addressVerification: { reference: 'VISIT-42' } });
+    check('a visit that says no is still a refusal, and is recorded', refused.status === 'rejected' && no.refusals.saved === 1, why(refused));
+
+    const confirmed = await build(cfg, visitService(() => 'confirmed').impl).residency.issue(cfg, { ...desk, addressVerification: { reference: 'VISIT-42' } });
+    check('a confirmed visit issues at its ceiling, as a visit',
+      confirmed.status === 'issued' && confirmed.record.residence.method === 'agent_visit' && confirmed.record.residence.assuranceLevel === 'RAL2' &&
+        confirmed.record.residence.source === 'Field Verification Service', why(confirmed));
+
+    const perAuthority = visitService(() => 'confirmed');
+    const byId = await build(cfg, perAuthority.impl).residency.issue(cfg, { ...desk, addressVerification: { reference: 'WRONG', references: { 'door-visit': 'VISIT-42' } } });
+    check('a reference given for one authority wins over one given for all',
+      byId.status === 'issued' && perAuthority.calls[0].url.endsWith('/visits/VISIT-42'), perAuthority.calls[0]?.url);
+
+    const borrowed = loads(raw(issuerDid, { ...visitRaw, selfService: { addressVerification: { accepts: ['agent_visit'] } } }));
+    check('self-service over a visit asked for by reference alone is refused at load', /somebody else/.test(borrowed ?? ''), borrowed ?? 'loaded');
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\nan application is where a check waits:');
+  {
+    const cfg = parseCountryConfig(raw(issuerDid, {
+      authorities: [VISIT], ask: 'on_request', applications: { enabled: true },
+      residence: { acceptedMethods: ['authority_attestation', 'agent_visit'] },
+    }));
+    let status = 'scheduled';
+    const svc = visitService(() => status);
+    const { residency, refusals } = build(cfg, svc.impl);
+    const applications = new ApplicationService(residency, new InMemoryApplicationStore(), new InMemorySelfEnrolmentStore(), 'address-verification-pepper');
+    const submitted = await applications.submit(cfg, { subnationalUnit: 'KT', identifiers: { nin: NIN }, address: ADDRESS });
+    if (submitted.status !== 'submitted') throw new Error('application was not submitted: ' + submitted.status);
+    const id = submitted.application.id;
+    const officer = { identifiers: { nin: NIN }, binding: { method: 'attended_comparison' as const } };
+
+    const wrong = await applications.startAddressCheck(cfg, id, { identifiers: { nin: '12345678942' }, binding: officer.binding, startedBy: 'operator:officer-1' });
+    check('a check for an identifier that is not the application’s is refused before anybody is asked',
+      wrong.status === 'conflict' && wrong.reason === 'IDENTIFIER_DOES_NOT_MATCH_APPLICATION' && svc.calls.length === 0, wrong.status);
+    const unbound = await applications.startAddressCheck(cfg, id, { identifiers: { nin: NIN }, startedBy: 'operator:officer-1' });
+    check('and for an applicant nobody bound to the identity, nothing is started',
+      unbound.status === 'not_started' && /APPLICANT_BINDING_REQUIRED/.test(unbound.reason) && svc.calls.length === 0, JSON.stringify(unbound));
+    check('  and the application has not moved', (await applications.findById(id))?.status === 'SUBMITTED');
+
+    const started = await applications.startAddressCheck(cfg, id, { ...officer, startedBy: 'operator:officer-1' });
+    check('starting a check begins it with the authority', started.status === 'started' && svc.calls.length === 1 && svc.calls[0].body?.id === NIN, started.status);
+    const held = await applications.findById(id);
+    check('  the application keeps the reference and waits in EVIDENCE_PENDING',
+      held?.status === 'EVIDENCE_PENDING' && held.addressChecks?.length === 1 && held.addressChecks[0].reference === 'VISIT-42' && held.addressChecks[0].authorityId === 'door-visit',
+      JSON.stringify(held?.addressChecks));
+    check('  and its history says why', held?.history.at(-1)?.note === 'ADDRESS_CHECK_STARTED');
+
+    const early = await applications.approve(cfg, id, { ...officer, decidedBy: 'operator:officer-1' });
+    check('approving while the visit is pending decides nothing', early.status === 'evidence_pending', early.status);
+    check('  the result was asked for by the stored reference, which the officer did not supply', svc.calls.at(-1)?.url.endsWith('/visits/VISIT-42') === true);
+    check('  no refusal is recorded and the application still waits', refusals.saved === 0 && (await applications.findById(id))?.status === 'EVIDENCE_PENDING');
+
+    status = 'confirmed';
+    const later = await applications.approve(cfg, id, { ...officer, decidedBy: 'operator:officer-1' });
+    check('approving once the visit is confirmed issues', later.status === 'approved', later.status);
+    check('  resting on the visit', later.status === 'approved' && later.issued.record.residence.method === 'agent_visit');
+
+    const noStart = parseCountryConfig(raw(issuerDid, { authorities: [REGISTER], ask: 'on_request', applications: { enabled: true } }));
+    const svc2 = standIn(() => yes());
+    const b2 = build(noStart, svc2.impl);
+    const apps2 = new ApplicationService(b2.residency, new InMemoryApplicationStore(), new InMemorySelfEnrolmentStore(), 'address-verification-pepper');
+    const s2 = await apps2.submit(noStart, { subnationalUnit: 'KT', identifiers: { nin: NIN } });
+    if (s2.status !== 'submitted') throw new Error('application was not submitted');
+    const none = await apps2.startAddressCheck(noStart, s2.application.id, { ...officer, startedBy: 'operator:officer-1' });
+    check('with no authority that can be started, nothing is started and nothing changes',
+      none.status === 'not_started' && none.reason === 'NO_AUTHORITY_TO_START' && svc2.calls.length === 0 &&
+        (await apps2.findById(s2.application.id))?.status === 'SUBMITTED', JSON.stringify(none));
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\non the self-service channel a pending check is said as it is:');
+  {
+    const cfg = parseCountryConfig(raw(issuerDid, {
+      foundational: { authenticatesApplicant: true },
+      binding: { required: true, acceptedMethods: ['authoritative_authentication'] },
+      authorities: [VISIT_NAMING_PERSON], ask: 'on_request',
+      residence: { acceptedMethods: ['authority_attestation', 'agent_visit'] },
+      selfService: { enabled: true, addressVerification: { accepts: ['agent_visit'] } },
+    }));
+    const go = async (status: string) => {
+      const svc = visitService(() => status);
+      const { residency, refusals } = build(cfg, svc.impl);
+      const self = new SelfEnrolmentService(residency, new InMemorySelfEnrolmentStore(), 'address-verification-pepper');
+      const started = await self.start(cfg, { subnationalUnit: 'KT', identifiers: { nin: NIN } });
+      if (started.status !== 'started') throw new Error('self-enrolment did not start');
+      const done = await self.complete(cfg, { reference: started.reference, identifiers: { nin: NIN, otp: MOCK_ONE_TIME_CODE }, addressVerification: { reference: 'VISIT-42' } });
+      return { done, refusals, svc };
+    };
+    const waiting = await go('scheduled');
+    check('pending is returned as pending', waiting.done.outcome.status === 'pending', JSON.stringify(waiting.done.outcome));
+    check('  with no refusal written', waiting.refusals.saved === 0);
+    check('  and the authority was told who it was asked about', waiting.svc.calls[0].url.includes(`id=${NIN}`));
+    const done = await go('confirmed');
+    check('a confirmed visit issues', done.done.outcome.status === 'issued', JSON.stringify(done.done.outcome));
+    const record = done.done.internal.record;
+    check('  and the decision is recorded as automated: the visitor was not this jurisdiction’s officer',
+      !!record && record.residence.method === 'agent_visit' && isAutomatedDecider(relationshipOf(record).decidedBy));
   }
 
   // -------------------------------------------------------------------------------------

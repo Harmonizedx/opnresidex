@@ -36,14 +36,25 @@ import { ResidenceEvidence, reconcileUnit } from './residence';
  * `address_register_match` -- it holds a link between this PERSON and the address or unit.
  * `observed_presence` -- it observed a DEVICE at the place repeatedly over a period.
  * `geospatial_match` -- one location capture falls inside the claimed unit's boundary.
+ * `agent_visit` -- its agent visited the address and confirmed the PERSON lives there
+ *   (ADR-0025). Not `authority_attestation`: the visitor is the authority's agent, not an
+ *   attester this jurisdiction accepts, and the decision that rests on it is not attended.
  */
-export type AddressVerdictKind = 'address_register_match' | 'observed_presence' | 'geospatial_match';
+export type AddressVerdictKind =
+  | 'address_register_match'
+  | 'observed_presence'
+  | 'geospatial_match'
+  | 'agent_visit';
 
 export const ADDRESS_VERDICT_KINDS: readonly AddressVerdictKind[] = [
   'address_register_match',
   'observed_presence',
   'geospatial_match',
+  'agent_visit',
 ];
+
+/** The kinds that are an answer about a PERSON, and so must be asked about one. */
+const PERSON_KINDS: readonly AddressVerdictKind[] = ['address_register_match', 'agent_visit'];
 
 /**
  * A location capture. A SAMPLE, like a biometric probe: sent to the authority, never stored,
@@ -61,6 +72,12 @@ export interface LocationSample {
 export interface AddressCheckInput {
   /** The authority's own reference for an observation or capture it already holds. */
   reference?: string;
+  /**
+   * References per authority, by the authority's `id`, where more than one check is under
+   * way. One for an authority here wins over `reference`. This is how an application hands
+   * back the references of the checks it started (ADR-0025).
+   */
+  references?: Record<string, string>;
   location?: LocationSample;
 }
 
@@ -94,7 +111,24 @@ export interface AddressVerdict {
   since?: string;
   /** The authority's reference for this answer. */
   ref?: string;
-  /** Set when `matched` is false: no match, input missing, or the service failed. */
+  /** Set when `matched` is false: no match, input missing, not ready, or the service failed. */
+  reason?: string;
+  /**
+   * The authority has not finished: a visit not yet made, an observation still running. NOT
+   * a non-match. A pending answer is no evidence either way, and whoever asked must be able
+   * to tell "not yet" from "no" (ADR-0025).
+   */
+  pending?: boolean;
+}
+
+/** The outcome of beginning a check that takes time. */
+export interface AddressCheckStart {
+  started: boolean;
+  /** The authority's name, for the record. */
+  authority: string;
+  /** The authority's reference for the check it began. Present exactly when `started`. */
+  reference?: string;
+  /** Set when not started: input missing, or the service failed. */
   reason?: string;
 }
 
@@ -105,6 +139,12 @@ export interface AddressAuthority {
   readonly attests: AddressVerdictKind;
   /** Implementations must fail closed: every failure resolves to `matched: false`. */
   verify(question: AddressQuestion): Promise<AddressVerdict>;
+  /**
+   * Begin a check that takes time, where the authority can be asked to. Absent means it
+   * cannot: its checks are begun elsewhere when at all, and a reference supplied on the
+   * request. Must fail closed too: a failure starts nothing and never throws.
+   */
+  start?(question: AddressQuestion): Promise<AddressCheckStart>;
 }
 
 /**
@@ -160,7 +200,15 @@ export class MockAddressAuthority implements AddressAuthority {
     }
   }
 
+  /** Begins a check whose result is pending until the agreed marker is presented instead. */
+  async start(question: AddressQuestion): Promise<AddressCheckStart> {
+    return { started: true, authority: this.source, reference: `pending-of:${question.claimedUnit}` };
+  }
+
   async verify(question: AddressQuestion): Promise<AddressVerdict> {
+    if (question.reference === `pending-of:${question.claimedUnit}`) {
+      return { kind: this.attests, matched: false, pending: true, authority: this.source, reason: 'PENDING' };
+    }
     const matched = question.reference === `resident-of:${question.claimedUnit}`;
     if (!matched) return { kind: this.attests, matched: false, authority: this.source, reason: 'NO_MATCH' };
     return {
@@ -195,17 +243,23 @@ export interface AddressAuthorityConfig {
     secretEnv?: string;
     usernameEnv?: string;
   };
-  request?: {
-    method?: 'POST' | 'GET';
-    /** Path with placeholders (URL-encoded when filled). */
-    path?: string;
-    /** Flat JSON body with placeholders. */
-    bodyTemplate?: Record<string, string>;
-    headers?: Record<string, string>;
+  request?: AddressRequestTemplate;
+  /**
+   * How a check is BEGUN, where it takes time (ADR-0025). Optional. With it, `request` is how
+   * the result is asked for afterwards, by the reference this returned.
+   */
+  start?: AddressRequestTemplate & {
+    /** Dot-path to the authority's reference for the check it began. */
+    referencePath: string;
   };
   response?: {
     /** Where the yes/no lives, and the value that means yes (default `true`). */
     matchedFlag: { path: string; equals?: unknown };
+    /**
+     * Where the authority says it has not finished, and the value that means so. Checked
+     * before `matchedFlag`: an answer that matches it is pending, not a non-match.
+     */
+    pendingFlag?: { path: string; equals?: unknown };
     /** Dot-path to the unit the authority places the person in. */
     unitPath?: string;
     /** Where the authority says it confirmed the address asked about. */
@@ -216,6 +270,15 @@ export interface AddressAuthorityConfig {
     /** Dot-path to the authority's own name, overriding `source`. */
     sourcePath?: string;
   };
+}
+
+export interface AddressRequestTemplate {
+  method?: 'POST' | 'GET';
+  /** Path with placeholders (URL-encoded when filled). */
+  path?: string;
+  /** Flat JSON body with placeholders. */
+  bodyTemplate?: Record<string, string>;
+  headers?: Record<string, string>;
 }
 
 /**
@@ -268,16 +331,21 @@ function valueFor(name: string, q: AddressQuestion): string | undefined {
   }
 }
 
-/** Every placeholder name used anywhere in a request template. */
-function placeholdersOf(cfg: AddressAuthorityConfig): Set<string> {
+/** Every placeholder name used anywhere in one request template. */
+function placeholdersIn(template: AddressRequestTemplate | undefined): Set<string> {
   const used = new Set<string>();
   const scan = (s: string | undefined) => {
     for (const m of (s ?? '').matchAll(PLACEHOLDER)) used.add(m[1]);
   };
-  scan(cfg.request?.path);
-  for (const v of Object.values(cfg.request?.bodyTemplate ?? {})) scan(v);
-  for (const v of Object.values(cfg.request?.headers ?? {})) scan(v);
+  scan(template?.path);
+  for (const v of Object.values(template?.bodyTemplate ?? {})) scan(v);
+  for (const v of Object.values(template?.headers ?? {})) scan(v);
   return used;
+}
+
+/** Every placeholder name an authority is ever sent: in its result request and its start. */
+function placeholdersOf(cfg: AddressAuthorityConfig): Set<string> {
+  return new Set([...placeholdersIn(cfg.request), ...placeholdersIn(cfg.start)]);
 }
 
 /**
@@ -294,7 +362,9 @@ export function addressAuthorityDisclosures(cfg: AddressAuthorityConfig): string
  * least one verified identifier. A MOCK is not asked about anybody.
  */
 export function addressAuthorityAsksAboutPerson(cfg: AddressAuthorityConfig): boolean {
-  return [...placeholdersOf(cfg)].some((p) => p.startsWith('identifier:'));
+  // The RESULT request, deliberately: on a route nobody attends it is the applicant who
+  // supplies the reference, so a start that named somebody does not make this answer theirs.
+  return [...placeholdersIn(cfg.request)].some((p) => p.startsWith('identifier:'));
 }
 
 class InputMissing extends Error {}
@@ -367,29 +437,51 @@ export function addressAuthorityShapeError(cfg: AddressAuthorityConfig): string 
   const at = `address authority "${cfg.id}"`;
   if (!cfg.baseUrl) return `${at}: GENERIC_HTTP needs a baseUrl`;
   if (!cfg.response?.matchedFlag?.path) return `${at}: GENERIC_HTTP needs response.matchedFlag`;
-  const used = placeholdersOf(cfg);
-  const asksPerson = [...used].some((p) => p.startsWith('identifier:'));
-  const hasReference = used.has('reference');
-  const hasLocation = used.has('latitude') && used.has('longitude');
-  if (cfg.attests === 'address_register_match' && !asksPerson) {
+  // What the RESULT request is told, and what a START request is told, are judged apart. A
+  // result asked for by a reference alone is about a person only if the check that reference
+  // belongs to was begun about that person, so where there is a `start` it is the start that
+  // must name them (ADR-0025 s.2). Where there is none, the result request must, as before.
+  const result = placeholdersIn(cfg.request);
+  const begin = cfg.start ? placeholdersIn(cfg.start) : undefined;
+  const names = (set: Set<string> | undefined) => !!set && [...set].some((p) => p.startsWith('identifier:'));
+  const located = (set: Set<string> | undefined) => !!set && set.has('latitude') && set.has('longitude');
+  const personNamed = begin ? names(begin) : names(result);
+
+  if (PERSON_KINDS.includes(cfg.attests) && !personNamed) {
     return (
-      `${at} attests address_register_match but its request carries no {identifier:<name>}. ` +
+      `${at} attests ${cfg.attests} but its ${begin ? 'start request' : 'request'} carries no {identifier:<name>}. ` +
       'An authority that is not told who it is being asked about cannot attest a link to that person.'
     );
   }
-  if (cfg.attests === 'observed_presence' && !asksPerson && !hasReference) {
-    return (
-      `${at} attests observed_presence but its request carries neither an {identifier:<name>} ` +
-      'nor a {reference}, so its answer would not be about this applicant.'
-    );
+  if (cfg.attests === 'observed_presence') {
+    if (begin && !names(begin)) {
+      return `${at} begins an observed_presence check but its start request carries no {identifier:<name>}, so the check would not be about this applicant.`;
+    }
+    if (!begin && !names(result) && !result.has('reference')) {
+      return (
+        `${at} attests observed_presence but its request carries neither an {identifier:<name>} ` +
+        'nor a {reference}, so its answer would not be about this applicant.'
+      );
+    }
   }
-  if (cfg.attests === 'geospatial_match' && !hasLocation && !hasReference) {
-    return (
-      `${at} attests geospatial_match but its request carries neither {latitude} and {longitude} ` +
-      'nor a {reference}, so there is no capture for it to place.'
-    );
+  if (cfg.attests === 'geospatial_match') {
+    if (begin && !located(begin)) {
+      return `${at} begins a geospatial_match check but its start request carries no {latitude} and {longitude}, so there is no capture for it to place.`;
+    }
+    if (!begin && !located(result) && !result.has('reference')) {
+      return (
+        `${at} attests geospatial_match but its request carries neither {latitude} and {longitude} ` +
+        'nor a {reference}, so there is no capture for it to place.'
+      );
+    }
   }
-  if (!cfg.response.unitPath && !used.has('unit')) {
+  if (cfg.start) {
+    if (!cfg.start.referencePath) return `${at}: start needs a referencePath, or a check that was begun could never be asked about`;
+    if (!result.has('reference')) {
+      return `${at} declares a start but its request carries no {reference}, so the result of a check it began could not be asked for.`;
+    }
+  }
+  if (!cfg.response.unitPath && !result.has('unit') && !begin?.has('unit')) {
     return (
       `${at} neither reads a unit from the response (response.unitPath) nor is asked about one ` +
       '({unit} in the request), so its answer could never be reconciled to the claimed unit.'
@@ -407,6 +499,8 @@ export function addressAuthorityShapeError(cfg: AddressAuthorityConfig): string 
 export class GenericHttpAddressAuthority implements AddressAuthority {
   readonly id: string;
   readonly attests: AddressVerdictKind;
+  /** Present only where the configuration declares how a check is begun (ADR-0025). */
+  readonly start?: (question: AddressQuestion) => Promise<AddressCheckStart>;
 
   constructor(
     private cfg: AddressAuthorityConfig,
@@ -416,27 +510,28 @@ export class GenericHttpAddressAuthority implements AddressAuthority {
     if (problem) throw new Error(problem);
     this.id = cfg.id;
     this.attests = cfg.attests;
+    if (cfg.start) this.start = (question) => this.begin(question);
   }
 
-  async verify(question: AddressQuestion): Promise<AddressVerdict> {
-    const req = this.cfg.request ?? {};
-    const res = this.cfg.response!;
-    const source = this.cfg.source ?? this.cfg.id;
-    const fail = (reason: string): AddressVerdict => ({
-      kind: this.attests,
-      matched: false,
-      authority: source,
-      reason,
-    });
-
-    let body: unknown;
+  /**
+   * One exchange with the authority: fill a template, send it, read JSON back.
+   *
+   * Every failure is a reason and never a throw. An input the template needs that was not
+   * supplied for this applicant means the question is not sent at all. Everything else --
+   * network, timeout, a non-2xx, a body that is not JSON, a secret that is not set -- is the
+   * service being unavailable.
+   */
+  private async exchange(
+    template: AddressRequestTemplate,
+    question: AddressQuestion,
+  ): Promise<{ ok: true; body: unknown } | { ok: false; reason: string }> {
     try {
-      const method = req.method ?? 'POST';
-      const url = new URL(fill(req.path ?? '', question, true), this.cfg.baseUrl).toString();
+      const method = template.method ?? 'POST';
+      const url = new URL(fill(template.path ?? '', question, true), this.cfg.baseUrl).toString();
       const jsonBody: Record<string, string> = {};
-      for (const [k, v] of Object.entries(req.bodyTemplate ?? {})) jsonBody[k] = fill(v, question, false);
+      for (const [k, v] of Object.entries(template.bodyTemplate ?? {})) jsonBody[k] = fill(v, question, false);
       const headers: Record<string, string> = {};
-      for (const [k, v] of Object.entries(req.headers ?? {})) headers[k] = fill(v, question, false);
+      for (const [k, v] of Object.entries(template.headers ?? {})) headers[k] = fill(v, question, false);
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.cfg.timeoutMs ?? 8000);
@@ -451,18 +546,39 @@ export class GenericHttpAddressAuthority implements AddressAuthority {
       } finally {
         clearTimeout(timer);
       }
-      if (!response.ok) return fail(`HTTP_${response.status}`);
-      body = await response.json();
+      if (!response.ok) return { ok: false, reason: `HTTP_${response.status}` };
+      return { ok: true, body: await response.json() };
     } catch (e) {
-      // An input the template needs was not supplied for this applicant: the question is not
-      // asked at all. Everything else -- network, timeout, a body that is not JSON, a secret
-      // that is not set -- is the service being unavailable. Neither is ever a match.
-      if (e instanceof InputMissing) return fail('INPUT_MISSING');
-      return fail((e as Error).name === 'AbortError' ? 'TIMEOUT' : 'SERVICE_UNAVAILABLE');
+      if (e instanceof InputMissing) return { ok: false, reason: 'INPUT_MISSING' };
+      return { ok: false, reason: (e as Error).name === 'AbortError' ? 'TIMEOUT' : 'SERVICE_UNAVAILABLE' };
     }
+  }
 
-    const matched = readAt(body, res.matchedFlag.path) === (res.matchedFlag.equals ?? true);
+  /** Begin a check. Started only when the authority answered AND named a reference for it. */
+  private async begin(question: AddressQuestion): Promise<AddressCheckStart> {
+    const authority = this.cfg.source ?? this.cfg.id;
+    const sent = await this.exchange(this.cfg.start!, question);
+    if (!sent.ok) return { started: false, authority, reason: sent.reason };
+    const reference = stringAt(sent.body, this.cfg.start!.referencePath);
+    // A check with no reference could never be asked about, so it is not one that started.
+    if (!reference) return { started: false, authority, reason: 'NO_REFERENCE' };
+    return { started: true, authority, reference };
+  }
+
+  async verify(question: AddressQuestion): Promise<AddressVerdict> {
+    const res = this.cfg.response!;
+    const source = this.cfg.source ?? this.cfg.id;
+    const sent = await this.exchange(this.cfg.request ?? {}, question);
+    if (!sent.ok) return { kind: this.attests, matched: false, authority: source, reason: sent.reason };
+    const body = sent.body;
+
     const authority = stringAt(body, res.sourcePath) ?? source;
+    // "Not yet" is read before "yes or no": an authority that has not finished has not said
+    // no, and reading its unfinished answer against matchedFlag would say that it had.
+    if (res.pendingFlag && readAt(body, res.pendingFlag.path) === (res.pendingFlag.equals ?? true)) {
+      return { kind: this.attests, matched: false, pending: true, authority, reason: 'PENDING' };
+    }
+    const matched = readAt(body, res.matchedFlag.path) === (res.matchedFlag.equals ?? true);
     if (!matched) return { kind: this.attests, matched: false, authority, reason: 'NO_MATCH' };
 
     const verdict: AddressVerdict = { kind: this.attests, matched: true, authority };

@@ -1858,6 +1858,7 @@ export class PrismaApplicationStore implements ApplicationStore {
     if (r.contactCiphertext != null) a.contactCiphertext = r.contactCiphertext;
     if (r.residentId != null) a.residentId = r.residentId;
     if (r.refusalReference != null) a.refusalReference = r.refusalReference;
+    if (Array.isArray(r.addressChecks) && r.addressChecks.length > 0) a.addressChecks = r.addressChecks;
     return a;
   };
 
@@ -1929,6 +1930,8 @@ export class PrismaApplicationStore implements ApplicationStore {
     // Raw, because the append to `history` has to happen in the same statement as the
     // state check: `jsonb || jsonb` on the row the WHERE clause just matched. The client's
     // typed update would need the history read first, and that read is the race.
+    // Address checks begun in this step are appended the same way, and the column is left
+    // as it is (NULL, usually) on every transition that begins none.
     const rows = await this.prisma.$queryRaw<any[]>`
       UPDATE "EnrolmentApplication"
       SET "status" = ${patch.status},
@@ -1936,6 +1939,11 @@ export class PrismaApplicationStore implements ApplicationStore {
           "history" = "history" || ${JSON.stringify([patch.event])}::jsonb,
           "residentId" = COALESCE(${patch.residentId ?? null}, "residentId"),
           "refusalReference" = COALESCE(${patch.refusalReference ?? null}, "refusalReference"),
+          "addressChecks" = CASE
+            WHEN ${(patch.addressChecks?.length ?? 0) > 0}
+              THEN COALESCE("addressChecks", '[]'::jsonb) || ${JSON.stringify(patch.addressChecks ?? [])}::jsonb
+            ELSE "addressChecks"
+          END,
           "lockToken" = NULL,
           "lockedUntil" = NULL
       WHERE "id" = ${id} AND "status" IN (${Prisma.join([...from])})

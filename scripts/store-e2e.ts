@@ -547,6 +547,29 @@ async function main() {
   });
   check('a refusal reference is kept when one is set', rejectedWithRef?.refusalReference === 'REF-AAAA-BBBB-CCCC-DDDD-EEEE');
 
+  // Address checks begun for an application (ADR-0025). Appended in the transition's own
+  // statement, like the history, and absent until one is begun.
+  check('an application nobody began a check for has none', rejectedWithRef !== null && !('addressChecks' in rejectedWithRef));
+  const firstCheck = { authorityId: 'door-visit', authority: 'Field Verification Service', kind: 'agent_visit' as const, reference: 'VISIT-1', startedAt: at2 };
+  const withCheck = await applicationStore.transition(bare.id, ['EXPIRED'], {
+    status: 'EXPIRED',
+    addressChecks: [firstCheck],
+    event: { status: 'EXPIRED', by: 'system', at: at2, note: 'ADDRESS_CHECK_STARTED' },
+  });
+  check('a check begun in a transition is kept', withCheck?.addressChecks?.length === 1 && withCheck.addressChecks[0].reference === 'VISIT-1', JSON.stringify(withCheck?.addressChecks));
+  const withSecond = await applicationStore.transition(bare.id, ['EXPIRED'], {
+    status: 'EXPIRED',
+    addressChecks: [{ ...firstCheck, authorityId: 'presence', reference: 'OBS-2' }],
+    event: { status: 'EXPIRED', by: 'system', at: at2, note: 'ADDRESS_CHECK_STARTED' },
+  });
+  check('  a second is appended, not written over the first', withSecond?.addressChecks?.map((c) => c.reference).join() === 'VISIT-1,OBS-2');
+  const untouched = await applicationStore.transition(bare.id, ['EXPIRED'], {
+    status: 'EXPIRED',
+    event: { status: 'EXPIRED', by: 'system', at: at2, note: 'n' },
+  });
+  check('  and a transition that begins none leaves them as they were', untouched?.addressChecks?.length === 2);
+  check('  they read back from the row', (await applicationStore.findById(bare.id))?.addressChecks?.length === 2);
+
   await prisma.$disconnect();
   console.log(`\n== ${pass} passed, ${fail} failed ==\n`);
   process.exit(fail === 0 ? 0 : 1);

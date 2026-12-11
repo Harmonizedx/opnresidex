@@ -555,6 +555,50 @@ paths:
             `APPLICATION_EXPIRED` or `DECIDED_BY_ANOTHER_OFFICER`. The application is
             unchanged.
         '503': { description: The identity source is not configured for this deployment }
+  /enrolment/applications/{id}/address-check:
+    post:
+      tags: [identity]
+      summary: Begin an address check that takes time (registrar)
+      description: >
+        Asks each address authority the jurisdiction declared with a `start` block to begin a
+        check on the applicant, with the applicant present. The body carries what an approval
+        carries for the same reason: the identifier, presented again, and what binds the
+        applicant to it. The identity source verifies before any authority is asked.
+
+
+        The authorities' references are kept on the application, which moves to
+        `EVIDENCE_PENDING`. Nothing is decided. Approve the application once the authority
+        has finished; the references are supplied for you.
+
+
+        `not_started` leaves the application unchanged: no eligible authority can be started,
+        or each one failed.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartAddressCheckRequest'
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StartAddressCheckResult'
+        '400': { description: "Malformed body, or a required identifier input is missing" }
+        '401': { description: Missing or invalid operator credential }
+        '403': { description: The operator lacks the registrar role }
+        '404': { description: No such application }
+        '409':
+          description: >
+            `IDENTIFIER_DOES_NOT_MATCH_APPLICATION`, `APPLICATION_NOT_OPEN`,
+            `APPLICATION_EXPIRED` or `DECIDED_BY_ANOTHER_OFFICER`. The application is
+            unchanged.
+        '503': { description: The identity source is not configured for this deployment }
   /enrolment/applications/{id}/reject:
     post:
       tags: [identity]
@@ -4234,7 +4278,13 @@ components:
         `reference` and `appealPath`.
       required: [status]
       properties:
-        status: { type: string, enum: [issued, exists, challenge, rejected] }
+        status:
+          type: string
+          enum: [issued, exists, challenge, rejected, pending]
+          description: >-
+            `pending` means nothing was decided: the evidence does not meet the policy and an
+            address authority that was asked has not finished. `reason` is
+            `ADDRESS_CHECK_PENDING`, `addressChecks` says which, and no refusal is recorded.
         residentId: { type: string, description: 'On `issued` and `exists`.' }
         credentialJwt: { type: string, description: 'On `issued` only.' }
         record:
@@ -4243,7 +4293,7 @@ components:
         addressChecks:
           type: array
           items: { $ref: '#/components/schemas/AddressCheckRecord' }
-          description: 'On `issued` and `rejected`, when an address authority was asked while deciding.'
+          description: 'On `issued`, `rejected` and `pending`, when an address authority was asked while deciding.'
         challenge:
           type: object
           description: 'On `challenge`: the second factor the provider needs before it will answer.'
@@ -4981,6 +5031,16 @@ components:
         expiresAt: { type: string, format: date-time }
         residentId: { type: string, description: Set on approval. }
         refusalReference: { type: string, description: Set on rejection. }
+        addressChecks:
+          type: array
+          description: The address checks begun for this application and still to be asked about.
+          items:
+            type: object
+            required: [authority, kind, startedAt]
+            properties:
+              authority: { type: string }
+              kind: { type: string, enum: [address_register_match, observed_presence, geospatial_match, agent_visit] }
+              startedAt: { type: string, format: date-time }
         history:
           type: array
           items:
@@ -5040,6 +5100,67 @@ components:
             application: { $ref: '#/components/schemas/EnrolmentApplication' }
             residentId: { type: string }
         - $ref: '#/components/schemas/ApplicationRejected'
+        - type: object
+          description: >-
+            Nothing was decided: an address check has not finished and the evidence does not
+            otherwise meet the policy. The application is in `EVIDENCE_PENDING` and no refusal
+            is recorded. Approve again once the authority has finished.
+          required: [status, application, reason]
+          properties:
+            status: { type: string, enum: [evidence_pending] }
+            application: { $ref: '#/components/schemas/EnrolmentApplication' }
+            reason: { type: string, enum: [ADDRESS_CHECK_PENDING] }
+        - type: object
+          required: [status, challenge]
+          properties:
+            status: { type: string, enum: [challenge] }
+            challenge:
+              type: object
+              required: [type, channel, challengeRef]
+              properties:
+                type: { type: string }
+                channel: { type: string }
+                challengeRef: { type: string }
+    StartAddressCheckRequest:
+      type: object
+      additionalProperties: false
+      required: [identifiers]
+      properties:
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: The identifier, presented again by the applicant, plus any proof the source needs.
+        challengeRef: { type: string, maxLength: 256 }
+        binding:
+          $ref: '#/components/schemas/ApplicantBinding'
+        location:
+          $ref: '#/components/schemas/LocationSample'
+    StartAddressCheckResult:
+      oneOf:
+        - type: object
+          required: [status, application, started, notStarted]
+          properties:
+            status: { type: string, enum: [started] }
+            application: { $ref: '#/components/schemas/EnrolmentApplication' }
+            started:
+              type: array
+              items:
+                type: object
+                required: [authority, kind]
+                properties:
+                  authority: { type: string }
+                  kind: { type: string, enum: [address_register_match, observed_presence, geospatial_match, agent_visit] }
+            notStarted:
+              type: array
+              items: { $ref: '#/components/schemas/AddressCheckRecord' }
+        - type: object
+          required: [status, reason, notStarted]
+          properties:
+            status: { type: string, enum: [not_started] }
+            reason: { type: string }
+            notStarted:
+              type: array
+              items: { $ref: '#/components/schemas/AddressCheckRecord' }
         - type: object
           required: [status, challenge]
           properties:
@@ -5124,6 +5245,14 @@ components:
           properties:
             status: { type: string, enum: [exists] }
             residentId: { type: string }
+        - type: object
+          description: >-
+            Nothing was decided: an address authority that was asked has not finished. No
+            refusal is recorded. Enrol again once it has.
+          required: [status, reason]
+          properties:
+            status: { type: string, enum: [pending] }
+            reason: { type: string, enum: [ADDRESS_CHECK_PENDING] }
         - type: object
           required: [status, reason]
           properties:
@@ -5253,6 +5382,13 @@ components:
           type: string
           pattern: '^[A-Za-z0-9._:-]{1,256}$'
           description: The authority's own reference for an observation or capture it already holds.
+        references:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            References per authority, keyed by the authority's `id` in the jurisdiction's
+            configuration, where more than one check is under way. One here wins over
+            `reference`.
         location:
           $ref: '#/components/schemas/LocationSample'
     AddressCheckRecord:
@@ -5261,8 +5397,9 @@ components:
       required: [authority, kind, matched]
       properties:
         authority: { type: string, description: The authority's name. }
-        kind: { type: string, enum: [address_register_match, observed_presence, geospatial_match] }
+        kind: { type: string, enum: [address_register_match, observed_presence, geospatial_match, agent_visit] }
         matched: { type: boolean }
+        pending: { type: boolean, description: 'The authority has not finished. Not a non-match.' }
         reason: { type: string, description: 'Set when not matched: `NO_MATCH`, `INPUT_MISSING`, `TIMEOUT`, `SERVICE_UNAVAILABLE` or `HTTP_<status>`.' }
     ResidenceEvidence:
       type: object
@@ -5271,10 +5408,10 @@ components:
       properties:
         method:
           type: string
-          enum: [self_declared, register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence]
+          enum: [self_declared, register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence, agent_visit]
           description: >-
-            `address_register_match` and `observed_presence` mean an outside address authority
-            answered. Evidence of either method supplied in a request is discarded; only the
+            `address_register_match`, `observed_presence` and `agent_visit` mean an outside
+            address authority answered. Evidence of any of them supplied in a request is discarded; only the
             jurisdiction's configured authority produces them.
         adminUnit:
           type: string
@@ -5329,7 +5466,7 @@ components:
             assuranceLevel: { type: string, enum: [RAL0, RAL1, RAL2, RAL3] }
             method:
               type: string
-              enum: [self_declared, register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence]
+              enum: [self_declared, register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence, agent_visit]
             unit: { type: string }
             address: { $ref: '#/components/schemas/ResidenceAddress' }
             asOf: { type: string }
@@ -5356,7 +5493,7 @@ components:
               description: That authority's reference for its answer. Destroyed by erasure.
             corroboratedBy:
               type: string
-              enum: [register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence]
+              enum: [register_declared_residence, authority_attestation, document, geospatial_match, address_register_match, observed_presence, agent_visit]
               description: The method of the second piece of evidence, when a corroboration rule raised the level.
         provisional: { type: boolean }
         relationship:

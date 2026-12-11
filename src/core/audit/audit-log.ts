@@ -79,6 +79,7 @@ export type AuditAction =
   | 'enrolment.application.read'
   | 'enrolment.application.review'
   | 'enrolment.application.approve'
+  | 'enrolment.application.address-check'
   | 'enrolment.application.reject'
   // A resident enrolled a WebAuthn passkey (authorized by an existing factor).
   | 'webauthn.register'

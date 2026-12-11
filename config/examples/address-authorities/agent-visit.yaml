@@ -1,0 +1,59 @@
+# Address authority template: an agent visits the address (ADR-0025).
+#
+# For a service that sends its own agent to the door and confirms who lives there. Its answer
+# becomes the residence method `agent_visit` (default ceiling RAL2). The visitor is the
+# service's agent and not your officer, so a decision resting on it is recorded as automated
+# unless an officer bound the applicant, and your human-review path is owed.
+#
+# This is a template, not a profile for any named service. Every URL, field and path below
+# is a placeholder to replace from the service's own documentation. Nothing here has been
+# run against a live service.
+#
+# A visit takes days, so the template has two halves. `start` begins the check and reads the
+# service's reference for it. `request` asks for the result by that reference later, and
+# `pendingFlag` says how the service reports that the visit has not happened yet. A pending
+# answer decides nothing and refuses nobody.
+#
+# With applications enabled, an officer begins the check on
+# POST /enrolment/applications/{id}/address-check and approves once the visit is confirmed;
+# the reference is kept on the application in between. There is no webhook: the result is
+# asked for when the officer approves.
+#
+# To use: copy the blocks into your file under config/countries/. This directory is not read
+# at start-up.
+
+addressVerification:
+  ask: on_request
+  authorities:
+    - id: door-visit
+      provider: GENERIC_HTTP
+      attests: agent_visit
+      source: <the service's name, as it should read on the record>
+      baseUrl: https://<service-host>
+      auth:
+        type: bearer
+        secretEnv: ADDRESS_VISIT_TOKEN
+      start:
+        method: POST
+        path: /<path>
+        bodyTemplate:
+          id: '{identifier:nationalId}'   # replace nationalId with the key of your verified identifier input
+          unit: '{unit}'
+          address: '{addressLines}'
+        referencePath: <path.to.reference>
+      request:
+        method: GET
+        # Naming the person here as well is what allows this authority on the self-service
+        # channel, where the applicant supplies the reference.
+        path: /<path>/{reference}?id={identifier:nationalId}
+      response:
+        pendingFlag: { path: <path.to.status>, equals: <the value that means not yet> }
+        matchedFlag: { path: <path.to.status>, equals: <the value that means confirmed> }
+        unitPath: <path.to.unit>
+        addressConfirmedFlag: { path: <path.to.address-match>, equals: true }
+        asOfPath: <path.to.visited-at>
+        refPath: <path.to.reference>
+
+# residency:
+#   residence:
+#     acceptedMethods: [authority_attestation, agent_visit]
