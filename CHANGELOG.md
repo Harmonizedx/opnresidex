@@ -143,6 +143,19 @@ orderings than the search tries is reported there and is not treated as verified
 
 ### Changed
 
+**The SMS aggregator presets and the cloud key signers moved out of the core (ADR-0024).**
+The request presets for `AFRICASTALKING`, `TWILIO` and `TERMII` now live in
+`src/adapters/messaging/` and are installed with the other shipped adapters; the two cloud
+key-management signers live in `src/adapters/signers/`. The PKCS#11 signer stays in the core.
+Every preset code and every key-custody setting means what it meant.
+
+`messaging.provider` is now checked when a configuration loads: a code that is neither
+`LOG`, `GENERIC_HTTP` nor an installed preset is refused, where a misspelt one used to start
+and fail at the first send. **An embedder that uses the core on its own and names a preset
+code must call `installShippedAdapters()` first.** `MESSAGING_PRESETS` is replaced by
+`installMessagingPreset`, `messagingPresetFor` and `knownMessagingProviders`. An import of a
+cloud signer from `src/core/credentials/signers/` must move to `src/adapters/signers/`.
+
 **The adapters for particular identity schemes moved out of the core (ADR-0023).** The NIN,
 Aadhaar and MOSIP ID Authentication adapters now live in `src/adapters/foundational/`, and
 `ESIGNET` is an alias declared there. Each is a module carrying its provider code, how it is

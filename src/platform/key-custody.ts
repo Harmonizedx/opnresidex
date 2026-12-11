@@ -3,8 +3,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JWK, exportJWK } from 'jose';
 import { KeyStore, IssuerKey } from '../core/credentials/keystore';
 import { Pkcs11Signer } from '../core/credentials/signers/pkcs11-signer';
-import { GcpKmsSigner } from '../core/credentials/signers/gcp-kms-signer';
-import { AwsKmsSigner } from '../core/credentials/signers/aws-kms-signer';
+import { GcpKmsSigner } from '../adapters/signers/gcp-kms-signer';
+import { AwsKmsSigner } from '../adapters/signers/aws-kms-signer';
 
 /**
  * Custody of the signing keys, and nothing else.

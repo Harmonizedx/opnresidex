@@ -8,17 +8,17 @@
  *
  * The shape here mirrors the foundational-ID adapters: a small set of provider codes, a
  * config-driven generic HTTP adapter that covers any aggregator with a REST endpoint, and
- * thin presets for the aggregators a deployment in this region is actually likely to use.
+ * thin presets for particular aggregators, which are installed from outside the core.
  * Adding an aggregator with a normal REST API needs no code change -- the same promise
  * the country configs already make about national ID providers.
  */
 
-export type MessagingProviderCode =
-  | 'LOG'
-  | 'GENERIC_HTTP'
-  | 'AFRICASTALKING'
-  | 'TWILIO'
-  | 'TERMII';
+/**
+ * A messaging provider code. `LOG` and `GENERIC_HTTP` are the core's own; any other is the
+ * code of a preset installed from outside the core (ADR-0024). A plain string for that
+ * reason: the core does not know, and must not list, which companies a deployment uses.
+ */
+export type MessagingProviderCode = string;
 
 /** A message bound for one recipient. */
 export interface OutboundMessage {

@@ -18,7 +18,7 @@ import { AddressInfo } from 'node:net';
 import { generateKeyPairSync, sign as cryptoSign, createPublicKey, KeyObject } from 'node:crypto';
 import { jwtVerify, importJWK, CryptoKey } from 'jose';
 import { KeyStore } from '../src/core/credentials/keystore';
-import { GcpKmsSigner, crc32c, ed25519JwkFromPem } from '../src/core/credentials/signers/gcp-kms-signer';
+import { GcpKmsSigner, crc32c, ed25519JwkFromPem } from '../src/adapters/signers/gcp-kms-signer';
 import { VcIssuer } from '../src/core/credentials/vc-issuer';
 import { LdpIssuer, LdpCredential } from '../src/core/credentials/ldp-issuer';
 import { VcVerifier, TrustedIssuer } from '../src/core/credentials/vc-verifier';

@@ -54,7 +54,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import ts from 'typescript';
+import { namedInCode } from './core-naming-scan';
 import { InMemoryStore } from '../src/core/residency/ports';
 import { IdentityLinkRegistry, InMemoryIdentityLinkStore } from '../src/core/identity/identity-link';
 
@@ -990,39 +990,7 @@ async function main() {
   //     allow-list above and the branching scan below are what do not depend on a list.
   const NAMED =
     /\b(NG_NIN|IN_AADHAAR|NIN|NIMC|UIDAI|MOSIP|ESIGNET)\b|[Aa]adhaar|[Mm]osip|[Ee][Ss]ignet|\b(Nigeria|Nigerian|India|Indian|Kenya|Kenyan|Kaduna|Katsina|Lagos|Kano)\b/;
-  const tsFilesUnder = (dir: string, out: string[] = []): string[] => {
-    for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
-      const rel = `${dir}/${entry.name}`;
-      if (entry.isDirectory()) tsFilesUnder(rel, out);
-      else if (entry.name.endsWith('.ts')) out.push(rel);
-    }
-    return out;
-  };
-  const namedInCore: string[] = [];
-  for (const file of tsFilesUnder('src/core')) {
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(join(process.cwd(), file), 'utf8'),
-      ts.ScriptTarget.ES2022,
-      true,
-    );
-    const visit = (node: ts.Node): void => {
-      const text =
-        ts.isIdentifier(node) ||
-        ts.isStringLiteralLike(node) ||
-        node.kind === ts.SyntaxKind.TemplateHead ||
-        node.kind === ts.SyntaxKind.TemplateMiddle ||
-        node.kind === ts.SyntaxKind.TemplateTail
-          ? (node as ts.Identifier | ts.LiteralLikeNode).text
-          : undefined;
-      if (text && NAMED.test(text)) {
-        const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-        namedInCore.push(`${file}:${line}`);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-  }
+  const namedInCore = namedInCode(NAMED);
 
   // (d) NO JURISDICTION BRANCHING. Control flow: the core behaving differently because of
   //     which jurisdiction it is serving. Kept as its own check although (c) now covers the

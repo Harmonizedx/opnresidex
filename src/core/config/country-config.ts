@@ -16,6 +16,7 @@ import {
 } from '../proofing/residence';
 import { addressAuthorityAsksAboutPerson, addressAuthorityShapeError } from '../proofing/address-authority';
 import { CONSENT_LEGAL_BASIS_ID } from '../consent/legal-basis';
+import { knownMessagingProviders } from '../messaging/providers';
 import { LEGACY_SUITES } from '../credentials/ld-suites';
 import { loadSubdivisionTable, unitCodeWarnings } from './iso3166-2';
 import { PRODUCT_NAME } from '../kernel/product';
@@ -821,10 +822,13 @@ export type OperatorAuthConfig = z.infer<typeof operatorAuthSchema>;
  * is what the previous default did.
  */
 const messagingSchema = z.object({
-  provider: z
-    .enum(['LOG', 'GENERIC_HTTP', 'AFRICASTALKING', 'TWILIO', 'TERMII'])
-    .default('LOG'),
-  /** Sender id / short code / from-number. For Twilio this is the Account SID in the path. */
+  /**
+   * `LOG`, `GENERIC_HTTP`, or the code of an installed aggregator preset. Checked against
+   * what is installed when the configuration loads (ADR-0024), so a misspelt code is a
+   * refusal to start and not a provider with no endpoint.
+   */
+  provider: z.string().default('LOG'),
+  /** Sender id / short code / from-number. Some presets use it as an account id in the path. */
   sender: z.string().optional(),
   baseUrl: z.string().optional(),
   timeoutMs: z.number().int().positive().optional(),
@@ -1418,6 +1422,16 @@ const countryConfigSchema = z
         code: z.ZodIssueCode.custom,
         path: ['contactDirectory', 'external'],
         message: 'contactDirectory.mode: external requires a contactDirectory.external block',
+      });
+    }
+    if (v.messaging && !knownMessagingProviders().includes(v.messaging.provider)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messaging', 'provider'],
+        message:
+          `messaging.provider "${v.messaging.provider}" is not known. Known: ` +
+          `${knownMessagingProviders().join(', ')}. An aggregator with no preset is configured ` +
+          'as GENERIC_HTTP with its own request block.',
       });
     }
     // The dev sender writes live one-time codes to stdout. Requiring an explicit
