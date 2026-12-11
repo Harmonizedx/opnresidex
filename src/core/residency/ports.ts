@@ -54,6 +54,16 @@ export interface ResidentRecord {
     mode?: ResidenceMode;
     /** Who vouched, when residence was established by attestation. */
     attesterType?: AttesterType;
+    /**
+     * The outside authority that answered, and its reference for the answer, when residence
+     * rests on an address authority (ADR-0022): the "source and verification method" ORCS
+     * s.4.5 asks of evidence. Never carried into the credential. The reference is destroyed
+     * by erasure, because it is what the authority could find the person by.
+     */
+    source?: string;
+    ref?: string;
+    /** The method of the second piece of evidence, when a corroboration rule raised the level. */
+    corroboratedBy?: ResidenceEvidenceMethod;
     /** Whether the applicant declared an intention to reside. */
     intentDeclared?: boolean;
   };
@@ -176,7 +186,7 @@ export class InMemoryStore implements ResidencyStore {
       // The address goes with the name. An erasure that destroyed who somebody is and kept
       // where they live would be worse than useless -- it leaves a location attached to a
       // record nobody can account for. Mirrors PrismaResidencyStore.erase.
-      residence: { ...existing.residence, address: undefined },
+      residence: { ...existing.residence, address: undefined, ref: undefined },
       erasedAt: at.toISOString(),
     };
     this.residents.set(tombstone, erased);

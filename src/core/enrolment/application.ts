@@ -3,9 +3,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { CountryConfig } from '../config/country-config';
 import { ApplicantBinding } from '../proofing/binding';
 import { ResidenceAddress } from '../proofing/address';
+import { AddressCheckInput } from '../proofing/address-authority';
 import { ResidenceEvidence, ResidenceMode } from '../proofing/residence';
 import { generateTranscribableReference } from '../residency/refusal';
 import {
+  AddressCheckRecord,
   IssueResidencyResult,
   ResidencyService,
   validateSubnationalUnit,
@@ -314,6 +316,13 @@ export interface ApproveApplicationRequest {
   proofOfResidence?: string;
   holderId?: string;
   offline?: boolean;
+  /**
+   * Ask the jurisdiction's address authorities about the applicant while deciding
+   * (ADR-0022), exactly as an officer may on `POST /residency/issue`. A reference and a
+   * sample, never evidence. It is the officer's to supply and not the applicant's: an
+   * application holds claims, and what an authority is asked is decided at the desk.
+   */
+  addressVerification?: AddressCheckInput;
   /** The officer, as an operator actor. Recorded as the decider. */
   decidedBy: string;
 }
@@ -323,7 +332,15 @@ export type ApproveApplicationResult =
   /** The person is already on the register. The application is closed, not approved twice. */
   | { status: 'already_enrolled'; application: EnrolmentApplication; residentId: string }
   /** The engine refused. The application is REJECTED and carries the refusal's reference. */
-  | { status: 'rejected'; application: EnrolmentApplication; reason: string; reference?: string; appealPath?: string }
+  | {
+      status: 'rejected';
+      application: EnrolmentApplication;
+      reason: string;
+      reference?: string;
+      appealPath?: string;
+      /** The address authorities asked before the refusal, for the audit entry. */
+      addressChecks?: AddressCheckRecord[];
+    }
   /** The identity source wants another factor first. Nothing has changed. */
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
   /** The officer's request could not be acted on. Nothing has changed. */
@@ -579,6 +596,7 @@ export class ApplicationService {
         binding: req.binding,
         residenceEvidence: req.residenceEvidence,
         proofOfResidence: req.proofOfResidence,
+        addressVerification: req.addressVerification,
         holderId: req.holderId,
         decidedBy: req.decidedBy,
         context: { offline: req.offline === true, applicationId: open.id },
@@ -630,6 +648,7 @@ export class ApplicationService {
           reason: result.reason,
           reference: result.reference,
           appealPath: result.appealPath,
+          ...(result.addressChecks ? { addressChecks: result.addressChecks } : {}),
         };
       }
     }

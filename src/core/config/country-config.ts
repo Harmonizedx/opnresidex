@@ -8,7 +8,13 @@ import {
   OWNER_AUTHENTICATING_PROVIDERS,
   ownerAuthenticationOf,
 } from '../foundational/owner-authentication';
-import { ATTESTER_TYPES, AttesterType } from '../proofing/residence';
+import {
+  ATTESTER_TYPES,
+  AttesterType,
+  DEFAULT_METHOD_CEILING,
+  RESIDENCE_LEVEL_RANK,
+} from '../proofing/residence';
+import { addressAuthorityAsksAboutPerson, addressAuthorityShapeError } from '../proofing/address-authority';
 import { CONSENT_LEGAL_BASIS_ID } from '../consent/legal-basis';
 import { LEGACY_SUITES } from '../credentials/ld-suites';
 import { loadSubdivisionTable, unitCodeWarnings } from './iso3166-2';
@@ -161,7 +167,14 @@ const residenceMethodEnum = z.enum([
   'authority_attestation',
   'document',
   'geospatial_match',
+  // Produced only by an address authority (ADR-0022). Not in the default `acceptedMethods`:
+  // a jurisdiction opts in by listing them.
+  'address_register_match',
+  'observed_presence',
 ]);
+
+/** The kinds of answer an address authority gives; each is the method of the same name. */
+const addressVerdictKindEnum = z.enum(['address_register_match', 'observed_presence', 'geospatial_match']);
 
 const residenceLevelEnum = z.enum(['RAL0', 'RAL1', 'RAL2', 'RAL3']);
 
@@ -202,7 +215,20 @@ const residencePolicySchema = z.object({
    */
   anchor: z.enum(['unit', 'address']).default('unit'),
   recencyDays: z.number().int().positive().optional(),
-  methodCeiling: z.record(residenceMethodEnum, residenceLevelEnum).optional(),
+  methodCeiling: z.partialRecord(residenceMethodEnum, residenceLevelEnum).optional(),
+  /**
+   * Corroboration, per method (ADR-0022 s.5). Absent, the strongest single piece of evidence
+   * decides, as it always has. Declared, the method may reach `ceiling` when a second piece
+   * of evidence, of a different method listed in `with`, independently passes the same unit,
+   * address and attester checks. Refused at load when it would not raise the method's own
+   * ceiling or names the method itself -- see the checks at the end of this file.
+   */
+  corroboration: z
+    .partialRecord(
+      residenceMethodEnum,
+      z.object({ with: z.array(residenceMethodEnum).min(1), ceiling: residenceLevelEnum }),
+    )
+    .optional(),
   acceptFoundationalResidence: z.boolean().default(false),
   /**
    * The residence rule where the jurisdiction's law has one: the days a person must have
@@ -891,6 +917,84 @@ const biometricSchema = z.object({
 
 export type BiometricConfig = z.infer<typeof biometricSchema>;
 
+/**
+ * Address authorities: outside services that can say whether a person lives where they
+ * claim (ADR-0022). None by default, and a jurisdiction that declares none is unchanged.
+ *
+ * Per jurisdiction, unlike the biometric authority: who can answer for residence in Kaduna
+ * is not who can answer for it somewhere else. Bring-your-own, like `foundational` and
+ * `messaging`: point `GENERIC_HTTP` at a population register, a utility, a provider that
+ * observes a device, and declare where the answer lives in its response.
+ *
+ * `attests` is the load-bearing field. It says which KIND of answer this authority gives, and
+ * so which residence method its answer becomes and which ceiling applies. The software cannot
+ * inspect a remote service, so this is the jurisdiction's declaration, made here where it can
+ * be read. What a declaration may not do is checked at load: an authority that is never told
+ * who it is asked about cannot be declared to attest a link to that person.
+ *
+ * Whatever a request template names leaves the deployment, to this authority. Each one is
+ * therefore listed as a recipient in the generated record of processing.
+ */
+const addressAuthoritySchema = z.object({
+  /** This jurisdiction's name for the authority. Unique within the list. */
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  provider: z.enum(['MOCK', 'GENERIC_HTTP']),
+  attests: addressVerdictKindEnum,
+  /** The authority's name for the record (or read from the response). Defaults to `id`. */
+  source: z.string().optional(),
+  baseUrl: z.string().optional(),
+  timeoutMs: z.number().int().positive().optional(),
+  auth: z
+    .object({
+      type: z.enum(['none', 'apiKey', 'bearer', 'basic']).default('none'),
+      headerName: z.string().optional(),
+      secretEnv: z.string().optional(),
+      usernameEnv: z.string().optional(),
+    })
+    .optional(),
+  request: z
+    .object({
+      method: z.enum(['POST', 'GET']).default('POST'),
+      path: z.string().default(''),
+      bodyTemplate: z.record(z.string(), z.string()).optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+    })
+    .optional(),
+  response: z
+    .object({
+      matchedFlag: z.object({ path: z.string(), equals: z.unknown().optional() }),
+      unitPath: z.string().optional(),
+      addressConfirmedFlag: z.object({ path: z.string(), equals: z.unknown().optional() }).optional(),
+      asOfPath: z.string().optional(),
+      sincePath: z.string().optional(),
+      refPath: z.string().optional(),
+      sourcePath: z.string().optional(),
+    })
+    .optional(),
+});
+
+const addressVerificationSchema = z.object({
+  /**
+   * When an authority is asked (ADR-0022 s.6).
+   *
+   * `on_request` (the default) -- only when the enrolment request carries an
+   * `addressVerification` object. Nothing about an applicant leaves the deployment unless
+   * the operator, or the applicant on the self-service channel, asked for the check.
+   *
+   * `when_short` -- on request, and also by the software alone whenever the evidence
+   * otherwise gathered leaves a required residence policy short of its level. Fewer
+   * referrals to a desk, at the price of a disclosure and usually a charge nobody at the
+   * counter chose. A jurisdiction opts in to that here, where it can be read.
+   *
+   * Under either, an applicant whose other evidence already meets the policy is not
+   * disclosed to anybody unless the request asks.
+   */
+  ask: z.enum(['on_request', 'when_short']).default('on_request'),
+  authorities: z.array(addressAuthoritySchema).default([]),
+});
+
+export type AddressVerificationConfig = z.infer<typeof addressVerificationSchema>;
+
 /** Presentation profile (OpenID4VP). Deployment-wide; read from the default country. */
 const presentationSchema = z.object({
   /** How long a presentation request stays answerable. */
@@ -1138,6 +1242,23 @@ const selfEnrolmentSchema = z.object({
    * creates this state, so it is bounded; at the ceiling a start is refused until some expire.
    */
   maxPendingChallenges: z.number().int().min(1).max(1_000_000).default(10_000),
+  /**
+   * What an address authority may contribute on this channel (ADR-0019 s.9, ADR-0022 s.6).
+   *
+   * `accepts` lists the methods an authority's answer may count as for a resident enrolling
+   * themselves. Empty by default: a desk using an authority does not open it to a route
+   * nobody attends. `locationCeiling` caps a `geospatial_match` here, below the method's
+   * general ceiling by default, because a location reported by the applicant's own device
+   * can be falsified and nobody stood behind the capture. It may be raised as far as the
+   * residence policy's ceiling for the method and no further.
+   */
+  addressVerification: z
+    .object({
+      accepts: z.array(addressVerdictKindEnum).default([]),
+      // Undeclared, it is RAL1 or the desk's own ceiling for the method, whichever is lower.
+      locationCeiling: residenceLevelEnum.optional(),
+    })
+    .prefault({}),
 });
 
 /**
@@ -1199,6 +1320,8 @@ const countryConfigSchema = z
   contactDirectory: contactDirectorySchema.prefault({}),
   // Biometric authority for the AAL3 step-up. Deployment-wide; default NONE (no step-up).
   biometric: biometricSchema.prefault({}),
+  // Outside authorities that can answer for residence. None by default (ADR-0022).
+  addressVerification: addressVerificationSchema.prefault({}),
   // Cross-issuer trust. Deployment-wide, read from the default config. Empty by default:
   // a deployment trusts only its own issuer until it names peers here.
   federation: federationSchema.prefault({}),
@@ -1344,6 +1467,103 @@ const countryConfigSchema = z
           message:
             'self-enrolment requires credential.appealPath: a refusal with nowhere to contest ' +
             'it is not one a person can act on.',
+        });
+      }
+    }
+    // Address authorities and corroboration (ADR-0022). Each of these is a configuration
+    // that would start and then either never count the evidence it was set up to gather, or
+    // count it for something it is not.
+    const residencePolicy = v.residency.residence;
+    const ceilingOf = (m: keyof typeof DEFAULT_METHOD_CEILING) =>
+      residencePolicy.methodCeiling?.[m as keyof typeof residencePolicy.methodCeiling] ??
+      DEFAULT_METHOD_CEILING[m];
+    const authorityIds = new Set<string>();
+    v.addressVerification.authorities.forEach((a, i) => {
+      const at = ['addressVerification', 'authorities', i];
+      if (authorityIds.has(a.id)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...at, 'id'], message: `duplicate address authority id "${a.id}"` });
+      }
+      authorityIds.add(a.id);
+      if (!residencePolicy.acceptedMethods.includes(a.attests)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'attests'],
+          message:
+            `address authority "${a.id}" attests ${a.attests}, which residency.residence.acceptedMethods ` +
+            'does not list, so its answer could never count. List the method, or remove the authority.',
+        });
+      }
+      const shape = addressAuthorityShapeError(a);
+      if (shape) ctx.addIssue({ code: z.ZodIssueCode.custom, path: at, message: shape });
+    });
+    const selfAddress = v.enrolment.selfService.addressVerification;
+    for (const method of selfAddress.accepts) {
+      const at = ['enrolment', 'selfService', 'addressVerification', 'accepts'];
+      if (!residencePolicy.acceptedMethods.includes(method)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message: `self-service accepts ${method}, which residency.residence.acceptedMethods does not list`,
+        });
+      }
+      if (!v.addressVerification.authorities.some((a) => a.attests === method)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message: `self-service accepts ${method}, but no address authority is declared that attests it`,
+        });
+      }
+    }
+    // On a route nobody attends the applicant supplies the reference, so an answer about a
+    // reference alone could be about anybody's observation -- a neighbour's, say. There the
+    // authority must also be told who it is being asked about (ADR-0022 s.3).
+    if (selfAddress.accepts.includes('observed_presence')) {
+      v.addressVerification.authorities.forEach((a, i) => {
+        if (a.attests === 'observed_presence' && !addressAuthorityAsksAboutPerson(a)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['addressVerification', 'authorities', i, 'request'],
+            message:
+              `self-service accepts observed_presence, but address authority "${a.id}" is asked only ` +
+              'about a {reference} the applicant supplies. Its request must also carry an ' +
+              '{identifier:<name>}, or an applicant could present somebody else\'s observation.',
+          });
+        }
+      });
+    }
+    if (
+      selfAddress.locationCeiling != null &&
+      RESIDENCE_LEVEL_RANK[selfAddress.locationCeiling] > RESIDENCE_LEVEL_RANK[ceilingOf('geospatial_match')]
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['enrolment', 'selfService', 'addressVerification', 'locationCeiling'],
+        message:
+          `locationCeiling ${selfAddress.locationCeiling} is above this jurisdiction's ceiling for ` +
+          `geospatial_match (${ceilingOf('geospatial_match')}). A route nobody attends may not count ` +
+          'a location for more than the desk does.',
+      });
+    }
+    for (const [method, rule] of Object.entries(residencePolicy.corroboration ?? {})) {
+      if (!rule) continue;
+      const at = ['residency', 'residence', 'corroboration', method];
+      const m = method as keyof typeof DEFAULT_METHOD_CEILING;
+      if (!residencePolicy.acceptedMethods.includes(m as (typeof residencePolicy.acceptedMethods)[number])) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: at, message: `corroboration is declared for ${method}, which acceptedMethods does not list` });
+      }
+      if ((rule.with as string[]).includes(method)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...at, 'with'], message: `${method} cannot corroborate itself: a second piece of the same method is the same kind of evidence twice` });
+      }
+      for (const w of rule.with) {
+        if (!residencePolicy.acceptedMethods.includes(w)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...at, 'with'], message: `corroboration for ${method} names ${w}, which acceptedMethods does not list` });
+        }
+      }
+      if (RESIDENCE_LEVEL_RANK[rule.ceiling] <= RESIDENCE_LEVEL_RANK[ceilingOf(m)]) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'ceiling'],
+          message: `corroboration ceiling ${rule.ceiling} for ${method} is not above the method's own ceiling (${ceilingOf(m)}), so the rule would do nothing`,
         });
       }
     }

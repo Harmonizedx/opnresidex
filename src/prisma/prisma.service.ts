@@ -142,6 +142,9 @@ export class PrismaResidencyStore implements ResidencyStore {
         since: r.residenceSince ? r.residenceSince.toISOString().slice(0, 10) : undefined,
         mode: (r.residenceMode ?? undefined) as ResidenceMode | undefined,
         attesterType: (r.residenceAttesterType ?? undefined) as AttesterType | undefined,
+        source: r.residenceSource ?? undefined,
+        ref: r.residenceRef ?? undefined,
+        corroboratedBy: (r.residenceCorroboratedBy ?? undefined) as ResidenceEvidenceMethod | undefined,
         intentDeclared: r.residenceIntent ?? undefined,
       },
       provisional: r.provisional,
@@ -234,6 +237,9 @@ export class PrismaResidencyStore implements ResidencyStore {
         // An address locates a person physically. Erasure that left it behind would destroy
         // the name and keep the door.
         residenceAddress: Prisma.DbNull,
+        // The authority's reference is what it could find the person by. The authority's name
+        // and the method stay: they describe the decision, not the person.
+        residenceRef: null,
         fullName: null,
         givenName: null,
         familyName: null,
@@ -310,6 +316,9 @@ export class PrismaResidencyStore implements ResidencyStore {
       residenceSince: record.residence?.since ? new Date(record.residence.since) : undefined,
       residenceMode: record.residence?.mode,
       residenceAttesterType: record.residence?.attesterType,
+      residenceSource: record.residence?.source,
+      residenceRef: record.residence?.ref,
+      residenceCorroboratedBy: record.residence?.corroboratedBy,
       residenceIntent: record.residence?.intentDeclared,
       provisional: record.provisional,
       relationshipType: rel?.type ?? 'GENERAL_RESIDENCY',

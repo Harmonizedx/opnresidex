@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsStringRecord } from '../../common/dto/is-string-record.validator';
+import { AddressCheckDto } from '../../common/dto/address-check.dto';
 
 /**
  * Request bodies for the self-enrolment routes (ADR-0019).
@@ -23,6 +24,10 @@ import { IsStringRecord } from '../../common/dto/is-string-record.validator';
  * supplies claims; evidence is what this deployment obtains from the identity source.
  *
  * Do not add one of those fields here to "support" a desk feature. The desk has its own route.
+ *
+ * `addressVerification` is not one of them. It carries a reference and a location capture,
+ * which are samples: what counts is what the jurisdiction's address authority answers about
+ * them, and only where the jurisdiction listed that method for this channel (ADR-0022 s.6).
  */
 export class SelfEnrolmentStartDto {
   @IsString()
@@ -95,6 +100,12 @@ export class SelfEnrolmentCompleteDto {
   @ValidateNested()
   @Type(() => SelfEnrolmentAddressDto)
   address?: SelfEnrolmentAddressDto;
+
+  /** A reference and a sample for the address authority. Never evidence; see above. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AddressCheckDto)
+  addressVerification?: AddressCheckDto;
 
   @IsOptional()
   @IsString()

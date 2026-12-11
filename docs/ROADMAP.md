@@ -17,6 +17,7 @@ Updated 2026-11-24.
 | A GovStack Digital Registries self-assessment with a thin data adapter and a filed fit-gap | none; next engineering slot | not started |
 | SD-JWT VC issuance with Token Status List and ES256, alongside the existing JSON-LD and JWT formats | a named wallet for a named adopter needs selective disclosure of the name and date-of-birth block, or an eIDAS-style verifier appears | deferred |
 | Certificate chains on issued credentials and an ETSI TS 119 602 trust-list import, then export | a second peer jurisdiction, or a national root certificate authority issuing a subordinate | deferred |
+| Address verification through an outside authority: a port any jurisdiction points at its own register, utility or device-observation provider, on the desk and self-service channels | — | shipped ([ADR-0022](adr/0022-address-verification-is-a-port-on-every-channel.md)): a configuration-driven HTTP adapter and a mock; no adapter for a named provider, and none tested against a live service |
 | A postcode adapter for Nigeria's digital postcode: validate structure offline, derive the state, refuse on disagreement, never raise assurance | the postcode's identity linkage ships, or a deployment asks | deferred |
 | Ingest from a state social register with provenance flags | a format specification in hand | deferred |
 | Passkey as a self-service factor for the access log | a deployment asks; enrolment and sign-in already exist | not started |

@@ -58,6 +58,13 @@ model Resident {
   residenceMode         String?
   residenceAttesterType String?
   residenceIntent       Boolean?
+  // Where residence rests on an outside address authority (ADR-0022): its name, its reference
+  // for the answer, and the method that corroborated when a corroboration rule raised the
+  // level. All nullable; NULL on every row that predates this and on every residence no
+  // authority answered for. No coordinate is ever stored. `residenceRef` is cleared by erasure.
+  residenceSource         String?
+  residenceRef            String?
+  residenceCorroboratedBy String?
   provisional         Boolean   @default(false)
   // ORCS §4.3: what this relationship states about itself over time. Added additively under
   // ORRA §15 -- every column either defaults or is nullable, so rows written before the

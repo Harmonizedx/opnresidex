@@ -57,7 +57,24 @@ export type ResidenceEvidenceMethod =
   /** An uploaded documentary proof (utility record, tenancy, etc.). */
   | 'document'
   /** A captured location matched to the unit's boundary (open location code / polygon). */
-  | 'geospatial_match';
+  | 'geospatial_match'
+  /** An outside authority holds a link between this person and this address or unit: an
+   *  address or population register, an account in their name, a code posted and returned.
+   *  Produced only by an address authority (ADR-0022), never supplied in a request. */
+  | 'address_register_match'
+  /** An outside authority observed a device at the place repeatedly over a period. Evidence
+   *  about a device, so it is capped low by default. Produced only by an address authority. */
+  | 'observed_presence';
+
+/**
+ * The methods that mean "an outside authority answered". They enter evaluation only through
+ * the address-authority port; a caller typing one into a request would be asserting an
+ * answer nobody gave, so the service discards them on every channel (ADR-0022 s.2).
+ */
+export const AUTHORITY_ONLY_METHODS: readonly ResidenceEvidenceMethod[] = [
+  'address_register_match',
+  'observed_presence',
+];
 
 /**
  * Who vouched, when the method is `authority_attestation`.
@@ -129,6 +146,8 @@ export interface ResidenceEvidence {
   asOf?: string;
   /** Opaque reference: an attestation id, a document id, a register transaction. */
   ref?: string;
+  /** Who answered, when an outside authority did: its name, for the record (ORCS s.4.5). */
+  source?: string;
   /**
    * The address this evidence attests to, where the jurisdiction anchors on addresses.
    * Ignored entirely under `anchor: 'unit'`, which is the default.
@@ -152,7 +171,19 @@ export const DEFAULT_METHOD_CEILING: Record<ResidenceEvidenceMethod, ResidenceAs
   document: 'RAL2',
   authority_attestation: 'RAL2',
   geospatial_match: 'RAL2',
+  address_register_match: 'RAL2',
+  // What was observed is a phone. A jurisdiction with grounds to count it for more says so.
+  observed_presence: 'RAL1',
 };
+
+/**
+ * A corroboration rule for one method: the level it may reach when another piece of
+ * evidence, of a DIFFERENT method named in `with`, independently passes the same checks.
+ */
+export interface CorroborationRule {
+  with: ResidenceEvidenceMethod[];
+  ceiling: ResidenceAssuranceLevel;
+}
 
 export interface ResidencePolicy {
   /** When true, issuance is refused unless `targetLevel` is reached for the claimed unit. */
@@ -174,6 +205,13 @@ export interface ResidencePolicy {
   recencyDays?: number;
   /** Per-method ceiling overrides, merged over DEFAULT_METHOD_CEILING. */
   methodCeiling?: Partial<Record<ResidenceEvidenceMethod, ResidenceAssuranceLevel>>;
+  /**
+   * Corroboration, per method. Absent (the default) the strongest single piece of evidence
+   * decides, as it always has. Declared, a listed method may reach its rule's `ceiling` when
+   * a second piece of a different method in `with` also qualifies. The honest worth of a weak
+   * signal is often "not enough alone", and this is how a jurisdiction says so (ADR-0022 s.5).
+   */
+  corroboration?: Partial<Record<ResidenceEvidenceMethod, CorroborationRule>>;
   /** Auto-collect the residence locality returned by the foundational provider as
    *  `register_declared_residence` evidence. Off by default: a deployment opts in. */
   acceptFoundationalResidence: boolean;
@@ -248,6 +286,12 @@ export interface ResidenceOutcome {
   mode?: ResidenceMode;
   /** Who vouched, when the winning evidence was an attestation. */
   attesterType?: AttesterType;
+  /** The outside authority that answered, when the winning evidence came from one. */
+  source?: string;
+  /** The winning evidence's reference: an attestation id, a register transaction. */
+  ref?: string;
+  /** The method of the second piece of evidence, when a corroboration rule raised the level. */
+  corroboratedBy?: ResidenceEvidenceMethod;
   /** Whether the applicant declared an intention to reside. */
   intentDeclared?: boolean;
   /** Machine-readable reason when a required policy is not satisfied. */
@@ -309,7 +353,9 @@ function ageInDays(asOf: string | undefined, nowIso: string): number {
  * Evaluate residence evidence against a policy for a specific claimed unit.
  *
  * The achieved level is the strongest any single accepted, unit-matched, sufficiently
- * recent evidence yields. `self_declared` establishes the RAL0 floor and never more.
+ * recent evidence yields -- raised, only where the policy declares a corroboration rule, by a
+ * second qualifying piece of a different method. `self_declared` establishes the RAL0 floor
+ * and never more.
  */
 export function evaluateResidence(
   policy: ResidencePolicy,
@@ -341,6 +387,11 @@ export function evaluateResidence(
         ? policy.modes?.noFixedAbode
         : undefined;
   const modeAdmitted = mode === 'dwelling' || modeRule?.allowed === true;
+
+  // Every piece of evidence that passes the gates, with the level it reaches on its own.
+  // Kept as a list, not just a running best, because a corroboration rule needs to know what
+  // ELSE qualified.
+  const qualifying: Array<{ ev: ResidenceEvidence; level: ResidenceAssuranceLevel; fresh: boolean }> = [];
 
   for (const ev of modeAdmitted ? evidences : []) {
     // Origin and any non-accepted method contribute nothing. self_declared is only ever
@@ -385,21 +436,48 @@ export function evaluateResidence(
     }
 
     // Recency: undated or stale evidence cannot reach RAL2+.
-    if (policy.recencyDays != null && ageInDays(ev.asOf, nowIso) > policy.recencyDays) {
-      level = minLevel(level, 'RAL1');
+    const fresh = policy.recencyDays == null || ageInDays(ev.asOf, nowIso) <= policy.recencyDays;
+    if (!fresh) level = minLevel(level, 'RAL1');
+
+    qualifying.push({ ev, level, fresh });
+  }
+
+  for (const q of qualifying) {
+    let level = q.level;
+    let corroboratedBy: ResidenceEvidenceMethod | undefined;
+
+    // Corroboration: a second piece, of a different method the rule names, that passed every
+    // gate above in its own right. It lifts the level to the rule's ceiling and no further,
+    // and never past what recency or the no-fixed-abode cap already took away: those are
+    // statements about THIS evidence that another piece does not undo.
+    const rule = policy.corroboration?.[q.ev.method];
+    if (rule && q.fresh && RESIDENCE_LEVEL_RANK[rule.ceiling] > RESIDENCE_LEVEL_RANK[level]) {
+      const other = qualifying.find(
+        (o) => o !== q && o.ev.method !== q.ev.method && rule.with.includes(o.ev.method),
+      );
+      if (other) {
+        level = rule.ceiling;
+        if (mode === 'no_fixed_abode' && policy.modes?.noFixedAbode?.ceiling) {
+          level = minLevel(level, policy.modes.noFixedAbode.ceiling);
+        }
+        corroboratedBy = other.ev.method;
+      }
     }
 
     if (RESIDENCE_LEVEL_RANK[level] > RESIDENCE_LEVEL_RANK[best.level]) {
       best = {
         level,
         satisfied: false,
-        method: ev.method,
-        unit: ev.adminUnit,
-        address: ev.address,
-        asOf: ev.asOf,
-        since: ev.since,
-        attesterType: ev.attesterType,
+        method: q.ev.method,
+        unit: q.ev.adminUnit,
+        address: q.ev.address,
+        asOf: q.ev.asOf,
+        since: q.ev.since,
+        attesterType: q.ev.attesterType,
       };
+      if (q.ev.source) best.source = q.ev.source;
+      if (q.ev.ref) best.ref = q.ev.ref;
+      if (corroboratedBy) best.corroboratedBy = corroboratedBy;
     }
   }
 
