@@ -219,7 +219,9 @@ a method corroborates itself, is refused at load.
 
 ### 6. Which channel may ask
 
-- **A desk.** Any declared authority whose method the residence policy accepts.
+- **A desk.** Any declared authority whose method the residence policy accepts. That is an
+  officer issuing directly and an officer approving an application (ADR-0021) alike: the
+  request to ask is the officer's on both routes, and an application carries none.
 - **Self-service.** Only the methods listed under
   `enrolment.selfService.addressVerification.accepts`, which is empty by default.
   `locationCeiling` there caps a `geospatial_match` on that channel and may not exceed the
@@ -360,6 +362,9 @@ that.
   automated.
 - Every declared authority appears as a recipient in the record of processing, with what its
   request names.
+- An officer approving an application may ask as on the direct route: without the request
+  nobody is asked under `on_request`, with it the answer counts, and a refusal after asking
+  carries the checks.
 
 Not asserted over HTTP: the request validation for `addressVerification` and the audit
 entry's `addressChecks` field are exercised by no automated test.

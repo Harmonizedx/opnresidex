@@ -57,8 +57,9 @@ evaluation is unchanged. On the self-service channel an authority counts only fo
 under `enrolment.selfService.addressVerification.accepts` (empty by default), and
 `locationCeiling` there caps a location match at `RAL1` unless raised.
 
-`POST /residency/issue` and `POST /enrolment/self/complete` accept `addressVerification`
-(a `reference` and a `location` capture). A location is forwarded to the authority and stored
+`POST /residency/issue`, `POST /enrolment/applications/{id}/approve` and
+`POST /enrolment/self/complete` accept `addressVerification` (a `reference` and a `location`
+capture). On an application it is the approving officer's to supply, not the applicant's. A location is forwarded to the authority and stored
 nowhere. The record gains `residence.source`, `residence.ref` and `residence.corroboratedBy`
 (three nullable columns, additive migration); the audit entry gains `addressChecks`; each
 declared authority is listed as a recipient in the record of processing. No adapter for a named

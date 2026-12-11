@@ -15,6 +15,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsStringRecord } from '../../common/dto/is-string-record.validator';
+import { AddressCheckDto } from '../../common/dto/address-check.dto';
 import { ApplicantBinding } from '../../core/proofing/binding';
 import { RESIDENCE_MODES, ResidenceEvidence, ResidenceMode } from '../../core/proofing/residence';
 
@@ -146,6 +147,15 @@ export class ApproveApplicationDto {
   @IsOptional()
   @IsBoolean()
   offline?: boolean;
+
+  /**
+   * Ask the jurisdiction's address authorities about the applicant (ADR-0022). May be empty.
+   * A reference and a sample only: the answer is the authority's, never the officer's.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AddressCheckDto)
+  addressVerification?: AddressCheckDto;
 }
 
 export class RejectApplicationDto {

@@ -5010,6 +5010,11 @@ components:
         proofOfResidence: { type: string, maxLength: 64 }
         holderId: { type: string, maxLength: 128 }
         offline: { type: boolean }
+        addressVerification:
+          $ref: '#/components/schemas/AddressCheck'
+          description: >-
+            Ask the jurisdiction's address authorities about the applicant while deciding. May
+            be an empty object. Supplied by the officer; an application carries no such field.
     ApplicationRejected:
       type: object
       required: [status, application, reason]

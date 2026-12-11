@@ -24,6 +24,7 @@ import { didKeyFromJwk } from '../src/core/credentials/did';
 import { parseCountryConfig, CountryConfig } from '../src/core/config/country-config';
 import { buildDefaultAssuranceRegistry } from '../src/core/assurance/profiles';
 import { InMemorySelfEnrolmentStore, SelfEnrolmentService } from '../src/core/enrolment/self-enrolment';
+import { ApplicationService, InMemoryApplicationStore } from '../src/core/enrolment/application';
 import { evaluateResidence, ResidencePolicy } from '../src/core/proofing/residence';
 import {
   AddressAuthorityConfig,
@@ -133,6 +134,7 @@ type Over = {
   /** When an authority is asked. The fixtures opt in to `when_short` unless a test says otherwise. */
   ask?: 'on_request' | 'when_short';
   selfService?: Record<string, unknown>;
+  applications?: Record<string, unknown>;
 };
 
 function raw(issuerDid: string, over: Over = {}): Record<string, unknown> {
@@ -171,7 +173,7 @@ function raw(issuerDid: string, over: Over = {}): Record<string, unknown> {
       appealPath: 'Residency Appeals Office, within 30 days',
     },
     addressVerification: { ask: over.ask ?? 'when_short', authorities: over.authorities ?? [] },
-    enrolment: { selfService: over.selfService ?? {} },
+    enrolment: { selfService: over.selfService ?? {}, applications: over.applications ?? {} },
     subnationalUnits: [
       { code: 'KT', name: 'Katsina', parent: 'NG', level: 'state' },
       { code: 'KN', name: 'Kano', parent: 'NG', level: 'state' },
@@ -571,6 +573,48 @@ async function main() {
     check('  and what it says when it does', raised.done.outcome.status === 'issued' && raised.done.internal.record?.residence.assuranceLevel === 'RAL2', JSON.stringify(raised.done.outcome));
     const everything = JSON.stringify(raised.done) + JSON.stringify(await raised.residents.findByResidentId(raised.done.outcome.status === 'issued' ? raised.done.outcome.residentId : ''));
     check('  with no coordinate left behind', !everything.includes(String(LAT)) && !everything.includes(String(LON)));
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\nan officer approving an application may ask, as at any desk:');
+  {
+    // The default: an authority is asked only on request. An approval is a desk decision, so
+    // the officer has to be able to make that request there too.
+    const cfg = parseCountryConfig(raw(issuerDid, { authorities: [REGISTER], ask: 'on_request', applications: { enabled: true } }));
+    const run = async (officer: Record<string, unknown>) => {
+      const svc = standIn(() => yes());
+      const { residency } = build(cfg, svc.impl);
+      const applications = new ApplicationService(residency, new InMemoryApplicationStore(), new InMemorySelfEnrolmentStore(), 'address-verification-pepper');
+      const submitted = await applications.submit(cfg, { subnationalUnit: 'KT', identifiers: { nin: NIN } });
+      if (submitted.status !== 'submitted') throw new Error('application was not submitted: ' + submitted.status);
+      const result = await applications.approve(cfg, submitted.application.id, {
+        identifiers: { nin: NIN },
+        binding: { method: 'attended_comparison' },
+        decidedBy: 'operator:officer-1',
+        ...officer,
+      });
+      return { svc, result };
+    };
+    const silent = await run({});
+    check('without the officer asking, nobody is asked and the engine refuses for want of evidence',
+      silent.svc.calls.length === 0 && silent.result.status === 'rejected', silent.result.status);
+    const asked = await run({ addressVerification: {} });
+    check('when the officer asks, the authority is asked and its answer approves',
+      asked.svc.calls.length === 1 && asked.result.status === 'approved', asked.result.status);
+    check('  the record rests on the authority, and the check is there for the audit entry',
+      asked.result.status === 'approved' &&
+        asked.result.issued.record.residence.method === 'address_register_match' &&
+        asked.result.issued.addressChecks?.length === 1);
+    const elsewhere = standIn(() => yes({ unitCode: 'KN' }));
+    const { residency } = build(cfg, elsewhere.impl);
+    const applications = new ApplicationService(residency, new InMemoryApplicationStore(), new InMemorySelfEnrolmentStore(), 'address-verification-pepper');
+    const submitted = await applications.submit(cfg, { subnationalUnit: 'KT', identifiers: { nin: NIN } });
+    if (submitted.status !== 'submitted') throw new Error('application was not submitted');
+    const refused = await applications.approve(cfg, submitted.application.id, {
+      identifiers: { nin: NIN }, binding: { method: 'attended_comparison' }, decidedBy: 'operator:officer-1', addressVerification: {},
+    });
+    check('  and a refusal after asking still carries that the authority was asked',
+      refused.status === 'rejected' && refused.addressChecks?.length === 1, refused.status);
   }
 
   // -------------------------------------------------------------------------------------

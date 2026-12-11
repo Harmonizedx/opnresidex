@@ -305,6 +305,7 @@ export class ApplicationsController {
         proofOfResidence: body.proofOfResidence,
         holderId: body.holderId,
         offline: body.offline,
+        addressVerification: body.addressVerification,
         decidedBy: actor,
       });
     } catch (e) {
@@ -339,6 +340,13 @@ export class ApplicationsController {
         reason:
           result.status === 'rejected' || result.status === 'conflict' ? result.reason : undefined,
         refusalReference: result.status === 'rejected' ? result.reference : undefined,
+        // Which address authorities were asked, and yes or no. Never a location capture.
+        addressChecks:
+          result.status === 'approved'
+            ? result.issued.addressChecks
+            : result.status === 'rejected'
+              ? result.addressChecks
+              : undefined,
       },
     });
 

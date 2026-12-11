@@ -8219,6 +8219,8 @@ export interface components {
             proofOfResidence?: string;
             holderId?: string;
             offline?: boolean;
+            /** @description Ask the jurisdiction's address authorities about the applicant while deciding. May be an empty object. Supplied by the officer; an application carries no such field. */
+            addressVerification?: components["schemas"]["AddressCheck"];
         };
         ApplicationRejected: {
             /** @enum {string} */
