@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createPublicKey } from 'node:crypto';
 import { JWK } from 'jose';
-import { Signer, SignatureAlg } from '../signer';
+import { Signer, SignatureAlg } from '../../core/credentials/signer';
 import { AwsCredentials, signRequest } from './aws-sigv4';
 
 /**

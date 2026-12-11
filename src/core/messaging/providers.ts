@@ -215,61 +215,45 @@ export class LogProvider implements MessagingProvider {
   }
 }
 
+/** A preset: the generic adapter's request shape for one aggregator. Data, nothing more. */
+export type MessagingPreset = Partial<MessagingProviderConfig>;
+
+/** The provider codes the core itself implements: a development sender and the generic adapter. */
+export const CORE_MESSAGING_PROVIDERS: readonly string[] = ['LOG', 'GENERIC_HTTP'];
+
+const PRESETS = new Map<string, MessagingPreset>();
+
 /**
- * Presets for common aggregators. Each fills in the generic adapter's request shape; a
- * config may override any field, and an aggregator that is not listed is configured as
- * GENERIC_HTTP with its own request block.
+ * Install a preset for an aggregator, under the provider code a configuration names it by.
+ *
+ * The core ships none (ADR-0024). A preset is for a particular company's API, so it lives
+ * outside `src/core` and is installed by whoever starts the process; an aggregator with no
+ * preset is configured as GENERIC_HTTP with its own request block, which needs no code at
+ * all. Installing the same preset again is a no-op. A DIFFERENT preset under a code already
+ * taken, or under one of the core's own codes, is refused: what a configuration means must
+ * not depend on import order.
  */
-export const MESSAGING_PRESETS: Record<string, Partial<MessagingProviderConfig>> = {
-  // https://africastalking.com -- apiKey header plus a username field in the form body.
-  AFRICASTALKING: {
-    baseUrl: 'https://api.africastalking.com',
-    auth: { type: 'apiKey', headerName: 'apiKey', secretEnv: 'AFRICASTALKING_API_KEY' },
-    request: {
-      method: 'POST',
-      path: '/version1/messaging',
-      form: true,
-      headers: { accept: 'application/json' },
-      bodyTemplate: { username: '{sender}', to: '{to}', message: '{body}' },
-      messageIdPath: 'SMSMessageData.Recipients.0.messageId',
-    },
-  },
-  // Twilio: account SID + auth token as HTTP basic; the SID also appears in the path.
-  TWILIO: {
-    baseUrl: 'https://api.twilio.com',
-    auth: {
-      type: 'basic',
-      usernameEnv: 'TWILIO_ACCOUNT_SID',
-      secretEnv: 'TWILIO_AUTH_TOKEN',
-    },
-    request: {
-      method: 'POST',
-      path: '/2010-04-01/Accounts/{sender}/Messages.json',
-      form: true,
-      bodyTemplate: { To: '{to}', Body: '{body}' },
-      messageIdPath: 'sid',
-    },
-  },
-  // Termii: api key travels in the JSON body rather than a header.
-  TERMII: {
-    baseUrl: 'https://api.ng.termii.com',
-    auth: { type: 'none' },
-    request: {
-      method: 'POST',
-      path: '/api/sms/send',
-      bodyTemplate: {
-        to: '{to}',
-        from: '{sender}',
-        sms: '{body}',
-        type: 'plain',
-        channel: 'generic',
-        api_key: '{env:TERMII_API_KEY}',
-      },
-      messageIdPath: 'message_id',
-      successFlag: { path: 'code', equals: 'ok' },
-    },
-  },
-};
+export function installMessagingPreset(code: string, preset: MessagingPreset): void {
+  if (CORE_MESSAGING_PROVIDERS.includes(code)) {
+    throw new Error(`"${code}" is one of the core's own messaging providers and cannot be a preset`);
+  }
+  const existing = PRESETS.get(code);
+  if (existing === preset) return;
+  if (existing) {
+    throw new Error(`a messaging preset is already installed under the code "${code}"`);
+  }
+  PRESETS.set(code, preset);
+}
+
+/** The installed preset for a provider code, if any. */
+export function messagingPresetFor(code: string): MessagingPreset | undefined {
+  return PRESETS.get(code);
+}
+
+/** Every provider code a configuration may name right now: the core's, then the installed presets'. */
+export function knownMessagingProviders(): string[] {
+  return [...CORE_MESSAGING_PROVIDERS, ...PRESETS.keys()];
+}
 
 /**
  * Apply a preset under an explicit config, then build the provider.
@@ -279,7 +263,7 @@ export const MESSAGING_PRESETS: Record<string, Partial<MessagingProviderConfig>>
  */
 export function buildMessagingProvider(cfg: MessagingProviderConfig): MessagingProvider {
   if (cfg.provider === 'LOG') return new LogProvider();
-  const preset = MESSAGING_PRESETS[cfg.provider] ?? {};
+  const preset = messagingPresetFor(cfg.provider) ?? {};
   const merged: MessagingProviderConfig = {
     ...preset,
     ...cfg,

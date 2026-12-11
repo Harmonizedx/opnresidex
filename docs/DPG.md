@@ -78,7 +78,8 @@ Closed services are optional, and each has an open route beside it:
 The cloud KMS signers call those services over HTTP; no vendor SDK is a dependency.
 
 Evidence: `package.json`, `src/core/*`, `src/core/residency/ports.ts`,
-`src/core/credentials/signers/`, `src/prisma/prisma.service.ts`.
+`src/core/credentials/signers/` (PKCS#11), `src/adapters/signers/` (cloud key services),
+`src/prisma/prisma.service.ts`.
 
 ### 5. Documentation
 

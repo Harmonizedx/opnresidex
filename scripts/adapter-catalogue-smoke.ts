@@ -33,6 +33,15 @@ import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { parseCountryConfig } from '../src/core/config/country-config';
 import { SHIPPED_ADAPTERS, installShippedAdapters } from '../src/adapters';
+import {
+  GenericHttpProvider,
+  buildMessagingProvider,
+  installMessagingPreset,
+  knownMessagingProviders,
+  messagingPresetFor,
+} from '../src/core/messaging/providers';
+import { twilioPreset } from '../src/adapters/messaging/presets';
+import { namedInCode } from './core-naming-scan';
 import { NinAdapter } from '../src/adapters/foundational/nin.adapter';
 import { AadhaarAdapter } from '../src/adapters/foundational/aadhaar.adapter';
 import { MosipIdaAdapter } from '../src/adapters/foundational/mosip-ida.adapter';
@@ -96,6 +105,16 @@ function mapping(registry: AssuranceRegistry, code: string): ProviderAssuranceMa
   return undefined;
 }
 
+/** A configuration that sends messages through a given provider code. */
+const messagingOver = (provider: string, extra: Record<string, unknown> = {}) => ({
+  ...selfEnrolmentOver('MOCK'),
+  enrolment: undefined,
+  messaging: { provider, sender: 'EXAMPLE', acknowledgeInsecureLogProvider: true, ...extra },
+  contactDirectory: { mode: 'encrypted' },
+});
+
+const PRESET_CODES = ['AFRICASTALKING', 'TWILIO', 'TERMII'];
+
 function loads(input: Record<string, unknown>): string | null {
   try {
     parseCountryConfig(input);
@@ -146,6 +165,19 @@ function main() {
   }
 
   // -------------------------------------------------------------------------------------
+  console.log('\nwith nothing installed, the core does not know a vendor either (ADR-0024):');
+  {
+    check('the only messaging providers known are the core’s own', knownMessagingProviders().join(',') === 'LOG,GENERIC_HTTP');
+    for (const code of PRESET_CODES) {
+      const refused = loads(messagingOver(code));
+      check(`${code} is refused at load, naming what is known`, /is not known\. Known: LOG, GENERIC_HTTP/.test(refused ?? ''), refused ?? 'loaded');
+    }
+    check('LOG loads', loads(messagingOver('LOG')) === null, loads(messagingOver('LOG')) ?? '');
+    const generic = loads(messagingOver('GENERIC_HTTP', { baseUrl: 'https://sms.example', request: { path: '/send', bodyTemplate: { to: '{to}', text: '{body}' } } }));
+    check('GENERIC_HTTP loads with its own request block', generic === null, generic ?? '');
+  }
+
+  // -------------------------------------------------------------------------------------
   console.log('\ninstalling the shipped adapters:');
   installShippedAdapters();
   {
@@ -161,6 +193,51 @@ function main() {
     }
     check('a different module under a code already taken is refused', refused);
     check('  and the original is still the one installed', adapterModuleFor('NG_NIN') === SHIPPED_ADAPTERS[0]);
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\nthe shipped messaging presets (ADR-0024):');
+  {
+    check('three presets are installed beside the core’s two providers', knownMessagingProviders().join(',') === 'LOG,GENERIC_HTTP,AFRICASTALKING,TWILIO,TERMII', knownMessagingProviders().join(','));
+    for (const code of PRESET_CODES) {
+      const problem = loads(messagingOver(code));
+      check(`${code} now loads`, problem === null, problem ?? '');
+      const preset = messagingPresetFor(code);
+      check(`  and carries a request shape for that aggregator`, !!preset?.baseUrl && !!preset.request?.bodyTemplate);
+      const built = buildMessagingProvider({ provider: code, sender: 'EXAMPLE' });
+      check(`  and builds the generic adapter under its own code`, built instanceof GenericHttpProvider && built.code === code);
+    }
+    const overridden = buildMessagingProvider({ provider: 'TWILIO', sender: 'EXAMPLE', baseUrl: 'https://regional.example' }) as unknown as { cfg: { baseUrl: string; request?: { path?: string } } };
+    check('a configuration’s own field wins over the preset', overridden.cfg.baseUrl === 'https://regional.example');
+    check('  and the rest of the preset still applies', overridden.cfg.request?.path === twilioPreset.request?.path);
+    installMessagingPreset('TWILIO', twilioPreset);
+    check('installing a preset again is a no-op', knownMessagingProviders().length === 5);
+    const refusedBy = (fn: () => void, pattern: RegExp) => {
+      try {
+        fn();
+        return false;
+      } catch (e) {
+        return pattern.test((e as Error).message);
+      }
+    };
+    check('a different preset under a taken code is refused', refusedBy(() => installMessagingPreset('TWILIO', { baseUrl: 'https://elsewhere.example' }), /already installed/));
+    check('a preset cannot take one of the core’s own codes', refusedBy(() => installMessagingPreset('LOG', {}), /core's own/));
+    const unknown = loads(messagingOver('TWILLIO'));
+    check('a misspelt code is still refused, now naming the presets too', /Known: .*TWILIO/.test(unknown ?? ''), unknown ?? 'loaded');
+  }
+
+  // -------------------------------------------------------------------------------------
+  console.log('\nthe core’s code names no vendor (ADR-0024):');
+  {
+    const VENDORS =
+      /AFRICASTALKING|TWILIO|TERMII|[Aa]frica'?s ?[Tt]alking|[Tt]wilio|[Tt]ermii|\b(AWS|GCP|Amazon|Google|Azure|Microsoft)\b|[Aa]ws[A-Z_]|[Gg]cp[A-Z_]|amazonaws|googleapis/;
+    const named = namedInCode(VENDORS);
+    check('no identifier or string in src/core names an SMS aggregator or a cloud provider', named.length === 0, named.join(' '));
+    const signers = readdirSync(join(process.cwd(), 'src/core/credentials/signers'));
+    check('the core’s signer directory holds only the PKCS#11 signer', signers.join(',') === 'pkcs11-signer.ts', signers.join(','));
+    const outside = readdirSync(join(process.cwd(), 'src/adapters/signers')).sort();
+    check('the cloud key signers live outside it', outside.join(',') === 'aws-kms-signer.ts,aws-sigv4.ts,gcp-kms-signer.ts', outside.join(','));
+    check('the scan does find a vendor where one is named', namedInCode(VENDORS, 'src/adapters').length > 0);
   }
 
   // -------------------------------------------------------------------------------------

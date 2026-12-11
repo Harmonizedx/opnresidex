@@ -7,6 +7,8 @@ import { ninAdapterModule } from './foundational/nin.adapter';
 import { aadhaarAdapterModule } from './foundational/aadhaar.adapter';
 import { mosipIdaAdapterModule } from './foundational/mosip-ida.adapter';
 import { esignetAdapterModule } from './foundational/esignet.alias';
+import { installMessagingPreset } from '../core/messaging/providers';
+import { SHIPPED_MESSAGING_PRESETS } from './messaging/presets';
 
 /**
  * The adapters this repository ships for particular identity schemes (ADR-0023).
@@ -30,4 +32,6 @@ export const SHIPPED_ADAPTERS: readonly FoundationalAdapterModule[] = [
 /** Install every shipped adapter. Safe to call more than once. */
 export function installShippedAdapters(): void {
   for (const module of SHIPPED_ADAPTERS) installAdapterModule(module);
+  // The request presets for particular SMS aggregators (ADR-0024).
+  for (const [code, preset] of SHIPPED_MESSAGING_PRESETS) installMessagingPreset(code, preset);
 }
