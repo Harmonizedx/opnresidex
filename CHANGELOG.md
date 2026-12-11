@@ -116,6 +116,26 @@ orderings than the search tries is reported there and is not treated as verified
 
 ### Changed
 
+**The adapters for particular identity schemes moved out of the core (ADR-0023).** The NIN,
+Aadhaar and MOSIP ID Authentication adapters now live in `src/adapters/foundational/`, and
+`ESIGNET` is an alias declared there. Each is a module carrying its provider code, how it is
+built, whether it authenticates the owner of an identifier, and its assurance mapping; the
+core holds a catalogue they are installed into and names none of them. `NG_NIN`,
+`IN_AADHAAR`, `MOSIP_IDA` and `ESIGNET` mean what they meant: no configuration file changes
+and no stored record is affected.
+
+The application installs the shipped adapters at start-up. **An embedder that uses the core
+on its own and relies on one of those codes must now call `installShippedAdapters()`** (from
+`src/adapters`) before reading configuration; without it the code falls back to the generic
+REST adapter with a warning, has no assurance mapping, and does not qualify for
+self-enrolment. `OWNER_AUTHENTICATING_PROVIDERS` is replaced by the function
+`ownerAuthenticatingProviders()`.
+
+Acceptance criterion 9 now fails if `src/core` holds an adapter that is not scheme-neutral,
+or if its code names a country, a national identifier or an identity platform.
+`config/examples/address-authorities/` adds a template for each kind of address authority;
+none is a profile for a named provider.
+
 **The project is now OpnResidex, and the repository is `Harmonizedx/opnresidex`.** It was
 OpenResidency, at `Harmonizedx/open-residency`. Old links redirect. Earlier entries in this file
 keep the name they were written under.

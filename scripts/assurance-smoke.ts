@@ -21,6 +21,11 @@ import {
   DEFAULT_PROVIDER_MAPPINGS,
   DEFAULT_VALUE_ALIASES,
 } from '../src/core/assurance/profiles';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 let pass = 0;
 let fail = 0;

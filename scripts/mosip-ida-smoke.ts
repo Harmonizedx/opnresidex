@@ -35,7 +35,7 @@ import { SignJWT, CompactEncrypt, importPKCS8, importSPKI } from 'jose';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MosipIdaAdapter, mosipDigest } from '../src/core/foundational/adapters/mosip-ida.adapter';
+import { MosipIdaAdapter, mosipDigest } from '../src/adapters/foundational/mosip-ida.adapter';
 import { ProviderRegistry } from '../src/core/foundational/registry';
 import { parseCountryConfig } from '../src/core/config/country-config';
 import { ResidencyService } from '../src/core/residency/residency-service';
@@ -46,6 +46,11 @@ import { KeyStore } from '../src/core/credentials/keystore';
 import { didKeyFromJwk } from '../src/core/credentials/did';
 import { buildDefaultAssuranceRegistry } from '../src/core/assurance/profiles';
 import { InMemorySelfEnrolmentStore, SelfEnrolmentService } from '../src/core/enrolment/self-enrolment';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 let pass = 0;
 let fail = 0;

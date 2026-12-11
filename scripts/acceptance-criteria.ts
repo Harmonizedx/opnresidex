@@ -54,6 +54,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { InMemoryStore } from '../src/core/residency/ports';
 import { IdentityLinkRegistry, InMemoryIdentityLinkStore } from '../src/core/identity/identity-link';
 
@@ -81,6 +82,11 @@ import { InMemoryDeliveryStore } from '../src/core/credentials/delivery';
 import { AuditLog, InMemoryAuditStore } from '../src/core/audit/audit-log';
 import { accessLogFor } from '../src/core/audit/access-log';
 import { accessLogUssdSummary } from '../src/core/offline/ussd';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 type Verdict = 'PASS' | 'FAIL' | 'PARTIAL';
 
@@ -952,18 +958,76 @@ async function main() {
   const countryConfigs = readdirSync(join(process.cwd(), 'config/countries')).filter((f) =>
     f.endsWith('.yaml'),
   );
-  const adapters = readdirSync(
-    join(process.cwd(), 'src/core/foundational/adapters'),
-  ).filter((f) => f.endsWith('.adapter.ts'));
+  const adapterFilesIn = (dir: string) =>
+    readdirSync(join(process.cwd(), dir)).filter((f) => f.endsWith('.adapter.ts'));
+  const coreAdapters = adapterFilesIn('src/core/foundational/adapters');
+  const namedAdapters = adapterFilesIn('src/adapters/foundational');
+  const adapters = [...coreAdapters, ...namedAdapters];
   const plural = countryConfigs.length >= 2 && adapters.length >= 2;
 
-  // (b) NO JURISDICTION BRANCHING. The violation that matters is control flow: the core
-  //     behaving differently because the jurisdiction is Nigeria. Naming Nigeria is not the
-  //     offence -- the provider registry and the ORCS §8.1 assurance mappings both name
-  //     NG_NIN in the data tables that make providers selectable, which is the mechanism of
-  //     jurisdiction-neutrality rather than a breach of it. Comments are excluded for the
-  //     same reason mosip-conformance excludes them: `// e.g. KT for Katsina` documents a
-  //     field, and a check that cannot coexist with its own explanation is not usable.
+  // (b) THE CORE HOLDS ONLY SCHEME-NEUTRAL ADAPTERS (ADR-0023). An allow-list, so that the
+  //     first adapter for a particular country or identity scheme added under src/core fails
+  //     here rather than being noticed in review, or not. An adapter for a scheme lives in
+  //     src/adapters and is installed as a module.
+  const NEUTRAL_ADAPTERS = [
+    'dataset-file.adapter.ts',
+    'generic-rest.adapter.ts',
+    'generic-xml.adapter.ts',
+    'mock.adapter.ts',
+    'oidc.adapter.ts',
+  ];
+  const adaptersNotNeutral = coreAdapters.filter((f) => !NEUTRAL_ADAPTERS.includes(f));
+
+  // (c) THE CORE'S CODE NAMES NO COUNTRY AND NO IDENTITY SCHEME (ADR-0023). Read from the
+  //     syntax tree, so a comment is never matched and a string or template is matched
+  //     wherever it sits on a line: `// Kaduna: six months` explains a field and stays, and a
+  //     check that cannot coexist with its own explanation is not usable. Identifiers and
+  //     every kind of string are examined, because a provider code in a lookup table and a
+  //     place name in an error message are the same breach.
+  //
+  //     The list is the jurisdictions and schemes this repository ships configuration or an
+  //     adapter for, and the units its examples use. It cannot be every country; the
+  //     allow-list above and the branching scan below are what do not depend on a list.
+  const NAMED =
+    /\b(NG_NIN|IN_AADHAAR|NIN|NIMC|UIDAI|MOSIP|ESIGNET)\b|[Aa]adhaar|[Mm]osip|[Ee][Ss]ignet|\b(Nigeria|Nigerian|India|Indian|Kenya|Kenyan|Kaduna|Katsina|Lagos|Kano)\b/;
+  const tsFilesUnder = (dir: string, out: string[] = []): string[] => {
+    for (const entry of readdirSync(join(process.cwd(), dir), { withFileTypes: true })) {
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) tsFilesUnder(rel, out);
+      else if (entry.name.endsWith('.ts')) out.push(rel);
+    }
+    return out;
+  };
+  const namedInCore: string[] = [];
+  for (const file of tsFilesUnder('src/core')) {
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(join(process.cwd(), file), 'utf8'),
+      ts.ScriptTarget.ES2022,
+      true,
+    );
+    const visit = (node: ts.Node): void => {
+      const text =
+        ts.isIdentifier(node) ||
+        ts.isStringLiteralLike(node) ||
+        node.kind === ts.SyntaxKind.TemplateHead ||
+        node.kind === ts.SyntaxKind.TemplateMiddle ||
+        node.kind === ts.SyntaxKind.TemplateTail
+          ? (node as ts.Identifier | ts.LiteralLikeNode).text
+          : undefined;
+      if (text && NAMED.test(text)) {
+        const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+        namedInCore.push(`${file}:${line}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+
+  // (d) NO JURISDICTION BRANCHING. Control flow: the core behaving differently because of
+  //     which jurisdiction it is serving. Kept as its own check although (c) now covers the
+  //     names it looked for: it is the property ORCS s.15 states, and it is matched on
+  //     comparison shape, so it would still catch a branch on a code (c)'s list does not hold.
   //     The pattern is deliberately tight. An earlier draft matched `NG` anywhere inside a
   //     string literal and case-insensitively, which flagged every `typeof x === 'string'`
   //     in the core -- 'string' and 'pending' both contain "ng". A check that cries wolf on
@@ -982,28 +1046,30 @@ async function main() {
     { encoding: 'utf8' },
   )
     .split('\n')
-    .filter(Boolean)
-    // The NIN adapter is the one place a NIN may be recognised: that is its whole job, and
-    // it is reached only because a config selected it.
-    .filter((line) => !line.startsWith('src/core/foundational/adapters/nin.adapter.ts'))
-    // The ORCS §8.1 mapping table names the authority each provider's verification comes
-    // from -- "NIMC, Nigeria" is the content of the mapping, not a branch on it. Naming an
-    // authority in the table that makes providers selectable is the mechanism of neutrality,
-    // exactly as the provider registry naming NG_NIN alongside IN_AADHAAR is.
-    .filter((line) => !line.startsWith('src/core/assurance/profiles.ts'));
+    .filter(Boolean);
+  // No path is exempted any more. The NIN adapter and the ORCS s.8.1 mapping that names its
+  // authority were the two exemptions, and neither is in the core (ADR-0023).
 
-  const neutral = plural && jurisdictionBranch.length === 0;
+  const neutral =
+    plural &&
+    adaptersNotNeutral.length === 0 &&
+    namedInCore.length === 0 &&
+    jurisdictionBranch.length === 0;
   record(
     9,
     'No Nigeria-specific hard-coding in the core',
     neutral ? 'PASS' : 'FAIL',
     neutral
       ? `${countryConfigs.length} jurisdiction configs and ${adapters.length} foundational ` +
-        `adapters ship; NIN is an adapter reached through the registry, and no control flow in ` +
-        `src/core branches on a Nigerian jurisdiction or identifier. Counts are read from disk, ` +
-        `so they cannot drift from the tree the way the previous fixed string did`
+        `adapters ship, ${coreAdapters.length} scheme-neutral ones in the core and ` +
+        `${namedAdapters.length} for particular schemes outside it, installed as modules. ` +
+        `No code in src/core names a country, a national identifier or an identity platform, ` +
+        `and no control flow there branches on a jurisdiction. Counts are read from disk and ` +
+        `names from the syntax tree, so neither can drift from the tree`
       : `plural (>=2 configs and >=2 adapters): ${plural} ` +
         `(${countryConfigs.length} configs, ${adapters.length} adapters); ` +
+        `adapters in the core that are not scheme-neutral: ${adaptersNotNeutral.join(' ') || 'none'}; ` +
+        `countries or identity schemes named in core code: ${namedInCore.join(' ') || 'none'}; ` +
         `jurisdiction branching in src/core: ${jurisdictionBranch.join(' ') || 'none'}`,
     neutral ? undefined : 'G-11',
   );

@@ -18,38 +18,34 @@
  *      itself releases the identifier of the person it just authenticated; and
  *   2. `verify()` cannot succeed without the source confirming that challenge.
  *
- * The config-driven adapters (GENERIC_REST, GENERIC_XML, DATASET_FILE), the NIN adapter and
- * the illustrative Aadhaar adapter are deliberately absent. A config-driven source with a
- * real two-step challenge becomes eligible when an adapter can describe and verify that step.
- * See ADR-0019 section 3.
+ * The config-driven adapters (GENERIC_REST, GENERIC_XML, DATASET_FILE) are deliberately
+ * absent. A config-driven source with a real two-step challenge becomes eligible when an
+ * adapter can describe and verify that step. See ADR-0019 section 3.
+ *
+ * An adapter for a particular identity scheme lives outside the core and makes this statement
+ * itself, in its module (`adapter-module.ts`, ADR-0023). It is the same statement held to
+ * the same two tests, kept beside the implementation it is about; what is listed HERE is
+ * only what the core's own adapters can do.
  */
+import {
+  OwnerAuthentication,
+  adapterModuleFor,
+  installedAdapterModules,
+} from './adapter-module';
 
-/** How the owner proves themselves, which decides what a completion has to carry. */
-export type OwnerChallengeKind =
-  /** A one-time code the source delivers to the device registered against the identity. */
-  | 'otp'
-  /** A sign-in at the source, which redirects back with an authorization code. */
-  | 'redirect';
+export type { OwnerAuthentication, OwnerChallengeKind } from './adapter-module';
 
-export interface OwnerAuthentication {
-  challenge: OwnerChallengeKind;
-  /**
-   * The identifier key that carries the proof on completion: the one-time code, or the
-   * authorization code. A completion without it is not an authentication at all, and for
-   * some sources `verify()` would then fall back to a weaker check, so the channel requires
-   * it before the source is asked anything.
-   */
-  proofInput: string;
-}
+/**
+ * A sign-in at an OpenID Provider: it authenticates the person and releases their
+ * authoritative identifier in the same exchange. Nothing is typed, so there is nothing to
+ * mistype on somebody else's behalf. Exported so a module that is an alias for the OpenID
+ * Connect adapter states the same thing rather than a copy of it.
+ */
+export const OIDC_OWNER_AUTHENTICATION: OwnerAuthentication = { challenge: 'redirect', proofInput: 'code' };
 
+/** What the core's own adapters can do. */
 const OWNER_AUTHENTICATING: Record<string, OwnerAuthentication> = {
-  // The code goes to the contact on the authoritative record, and the auth call is
-  // correlated with it by a transaction id MOSIP checks.
-  MOSIP_IDA: { challenge: 'otp', proofInput: 'otp' },
-  // The provider authenticates the person and releases their authoritative identifier in the
-  // same exchange. Nothing is typed, so there is nothing to mistype on somebody else's behalf.
-  OIDC: { challenge: 'redirect', proofInput: 'code' },
-  ESIGNET: { challenge: 'redirect', proofInput: 'code' },
+  OIDC: OIDC_OWNER_AUTHENTICATION,
 };
 
 /** The development stand-in. Exercises the whole channel without a live source. */
@@ -70,8 +66,18 @@ export function ownerAuthenticationOf(
     const production = opts.production ?? process.env.NODE_ENV === 'production';
     return !production && opts.authenticatesApplicant === true ? MOCK : undefined;
   }
-  return OWNER_AUTHENTICATING[providerCode];
+  return OWNER_AUTHENTICATING[providerCode] ?? adapterModuleFor(providerCode)?.ownerAuthentication;
 }
 
-/** The provider codes that qualify, for an error message that names them. */
-export const OWNER_AUTHENTICATING_PROVIDERS: readonly string[] = Object.keys(OWNER_AUTHENTICATING);
+/**
+ * The provider codes that qualify, for an error message that names them. A function, not a
+ * constant: which adapters are installed is known when it is asked, not when this loads.
+ */
+export function ownerAuthenticatingProviders(): string[] {
+  return [
+    ...Object.keys(OWNER_AUTHENTICATING),
+    ...installedAdapterModules()
+      .filter((m) => m.ownerAuthentication)
+      .map((m) => m.code),
+  ];
+}

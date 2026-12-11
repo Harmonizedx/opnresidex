@@ -1,0 +1,52 @@
+# Address authority template: a register or account lookup (ADR-0022).
+#
+# For an authority that holds a link between a PERSON and an address or unit: a population
+# or address register, a utility or tenancy account in the person's name. Its answer becomes
+# the residence method `address_register_match` (default ceiling RAL2).
+#
+# This is a template, not a profile for any named service. The URL, the field names and the
+# response paths below are placeholders: replace every one from the authority's own
+# documentation, then run an enrolment against the authority's test environment before
+# relying on it. Nothing here has been run against a live service.
+#
+# To use: copy the `addressVerification` block into your file under config/countries/, and
+# list the method under residency.residence.acceptedMethods. This directory is not read at
+# start-up.
+#
+# What the request names is what leaves your deployment. An authority of this kind MUST be
+# sent at least one identifier the identity source verified ({identifier:<name>}), or the
+# configuration is refused at load: an authority that is not told who it is being asked about
+# cannot attest a link to that person.
+
+addressVerification:
+  ask: on_request                  # on_request (default) | when_short
+  authorities:
+    - id: population-register      # your own name for it; appears in logs and the audit trail
+      provider: GENERIC_HTTP
+      attests: address_register_match
+      source: <the authority's name, as it should read on the record>
+      baseUrl: https://<authority-host>
+      timeoutMs: 8000
+      auth:
+        type: bearer               # none | apiKey | bearer | basic
+        secretEnv: ADDRESS_REGISTER_TOKEN
+      request:
+        method: POST
+        path: /<path>
+        bodyTemplate:
+          # <their field>: '<placeholder>'
+          id: '{identifier:nationalId}'   # replace nationalId with the key of your verified identifier input
+          unit: '{unit}'           # or '{unitName}' if the authority knows names, not codes
+          address: '{addressLines}'
+          postcode: '{postalCode}'
+      response:
+        matchedFlag: { path: <path.to.yes-no>, equals: true }
+        unitPath: <path.to.unit>   # omit only if the question carried {unit} and a yes answers it
+        addressConfirmedFlag: { path: <path.to.address-match>, equals: true }  # needed under anchor: address
+        asOfPath: <path.to.date>   # an undated answer is stale under a recency rule
+        sincePath: <path.to.resident-since>
+        refPath: <path.to.reference>
+
+# residency:
+#   residence:
+#     acceptedMethods: [authority_attestation, address_register_match]

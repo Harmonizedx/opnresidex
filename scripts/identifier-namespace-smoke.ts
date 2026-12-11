@@ -24,6 +24,11 @@ import { ProviderRegistry } from '../src/core/foundational/registry';
 import { VcIssuer } from '../src/core/credentials/vc-issuer';
 import { KeyStore } from '../src/core/credentials/keystore';
 import { didKeyFromJwk } from '../src/core/credentials/did';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 let pass = 0;
 let fail = 0;

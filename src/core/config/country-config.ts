@@ -5,7 +5,7 @@ import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { permitsAutomatedDecisions } from '../residency/decision-mode';
 import {
-  OWNER_AUTHENTICATING_PROVIDERS,
+  ownerAuthenticatingProviders,
   ownerAuthenticationOf,
 } from '../foundational/owner-authentication';
 import {
@@ -1448,7 +1448,7 @@ const countryConfigSchema = z
             `self-enrolment requires a foundational provider that authenticates the owner of ` +
             `the identifier at the source; "${v.foundational.provider}" does not. ` +
             `foundational.authenticatesApplicant is a declaration and is not enough on a route ` +
-            `nobody attends. Providers that qualify: ${OWNER_AUTHENTICATING_PROVIDERS.join(', ')}.`,
+            `nobody attends. Providers that qualify: ${ownerAuthenticatingProviders().join(', ')}.`,
         });
       }
       if (!v.residency.humanReview) {

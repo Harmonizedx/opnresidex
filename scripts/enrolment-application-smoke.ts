@@ -31,6 +31,11 @@ import {
   canTransitionApplication,
   hashApplicationReference,
 } from '../src/core/enrolment/application';
+import { installShippedAdapters } from '../src/adapters';
+
+// The adapters for particular identity schemes live outside the core (ADR-0023). Installed
+// before anything here reads a configuration or resolves a provider code.
+installShippedAdapters();
 
 let pass = 0;
 let fail = 0;

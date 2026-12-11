@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { FoundationalAdapterModule } from '../../core/foundational/adapter-module';
+import { DEFAULT_MAPPING_VERSION } from '../../core/assurance/profiles';
 import {
   createCipheriv,
   createHash,
@@ -17,9 +19,9 @@ import {
   FoundationalVerificationResult,
   NormalizedIdentity,
   ProviderConfig,
-} from '../types';
-import { identifierNamespace, tokenizeSubject } from '../util';
-import { requireSubjectPepper } from '../subject-pepper';
+} from '../../core/foundational/types';
+import { identifierNamespace, tokenizeSubject } from '../../core/foundational/util';
+import { requireSubjectPepper } from '../../core/foundational/subject-pepper';
 
 /**
  * MOSIP ID Authentication (IDA) as a foundational provider.
@@ -589,3 +591,29 @@ export class MosipIdaAdapter implements FoundationalProvider {
     return randomUUID().replace(/-/g, '').slice(0, 10);
   }
 }
+
+/**
+ * The MOSIP ID Authentication adapter, as the core sees it (ADR-0023): its code, how to
+ * build it, that it authenticates the owner of the identifier at the source, and its ORCS
+ * s.8.1 mapping.
+ */
+export const mosipIdaAdapterModule: FoundationalAdapterModule = {
+  code: 'MOSIP_IDA',
+  create: (pepper) => new MosipIdaAdapter(pepper),
+  // The code goes to the contact on the authoritative record, and the auth call is
+  // correlated with it by a transaction id MOSIP checks.
+  ownerAuthentication: { challenge: 'otp', proofInput: 'otp' },
+  assuranceMapping: {
+    providerCode: 'MOSIP_IDA',
+    assuranceValue: 'high',
+    profileId: 'orcs:profile:high',
+    version: DEFAULT_MAPPING_VERSION,
+    issuer: 'MOSIP IDA deployment operator — mapping published by the operator of the connected IDA instance',
+    verificationMethod:
+      'MOSIP Identity Authentication encrypted request envelope (OTP, demographic or biometric authentication, per deployment configuration).',
+    limitations: [
+      'What is established depends on which IDA authentication type the deployment enables; a demographic-only configuration does not authenticate the owner.',
+      'eKYC attribute release is off by default, so a success attests authentication rather than identity attributes.',
+    ],
+  },
+};
