@@ -166,14 +166,17 @@ moment a scholarship is awarded, not just at login.
 | Call | Purpose |
 |---|---|
 | `POST /residency/verify` `{ credential, offline }` | Validate a VC-JWT: signature, expiry, revocation |
-| `GET /residency/{residentId}` | Non-sensitive registration details. Does **not** report revocation — use `POST /residency/verify` for credential liveness |
+| `GET /residency/{residentId}` | Non-sensitive registration details. Requires an operator credential issued to your service by the jurisdiction. Does **not** report revocation — use `POST /residency/verify` for credential liveness |
 | `GET /residency/{residentId}/relationship` | Whether the residency still holds: its status, validity and provenance ([ADR-0007](adr/0007-residency-status-is-lifecycle.md)) |
 
 With the typed SDK ([`SDK.md`](SDK.md)):
 
 ```js
 import { OpenResidencyClient } from '@openresidency/sdk';
-const or = new OpenResidencyClient({ baseUrl: 'https://id.katsina.gov.ng' });
+const or = new OpenResidencyClient({
+  baseUrl: 'https://id.katsina.gov.ng',
+  operatorKey: process.env.RESIDENCY_OPERATOR_KEY, // needed for the lookup, not for verify
+});
 
 const outcome = await or.verifyCredential(credentialJwt);   // POST /residency/verify
 const status  = await or.residencyStatus('KT-7F3A-9K2P-4'); // GET  /residency/{id}

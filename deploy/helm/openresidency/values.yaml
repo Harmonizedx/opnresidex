@@ -1,10 +1,9 @@
 replicaCount: 2
 
 image:
-  # v0.3.0 and earlier are published under this name. The repository is now
-  # Harmonizedx/opnresidex, and every release after v0.3.0 is published to
-  # ghcr.io/harmonizedx/opnresidex; this line moves in that release's pull request.
-  repository: ghcr.io/harmonizedx/open-residency
+  # Releases up to v0.3.0 were published as ghcr.io/harmonizedx/open-residency, the
+  # repository's name at the time. To run one of those, set this back and set `tag`.
+  repository: ghcr.io/harmonizedx/opnresidex
   # Empty means the chart's appVersion, as `v<appVersion>` -- the tag the release workflow
   # publishes. There is no `latest`: a release is a fixed version, never a moving pointer.
   # Pin to a digest instead by setting `digest: sha256:...`, which takes precedence.

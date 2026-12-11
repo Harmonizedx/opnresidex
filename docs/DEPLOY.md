@@ -18,18 +18,18 @@ App on `http://localhost:3000`. Reference UI at `/app/index.html`, docs at `/doc
 
 ## Container image
 
-Every release publishes `ghcr.io/harmonizedx/open-residency:vX.Y.Z` — the same Dockerfile CI
+Every release publishes `ghcr.io/harmonizedx/opnresidex:vX.Y.Z` — the same Dockerfile CI
 scans on every merge, signed by digest, with provenance attested. The manifests below pull
 it. **Verify the digest before you run it** (the commands are in `SECURITY.md` and on the
 release page), and pin to the digest rather than the tag in anything that matters.
 
 The repository was renamed to `Harmonizedx/opnresidex` in November 2026, and the image name
 follows the repository. Releases up to and including v0.3.0 stay where they were published,
-under `ghcr.io/harmonizedx/open-residency`. The first release after v0.3.0 and every later one
+under `ghcr.io/harmonizedx/open-residency`. v0.4.0 and every later one
 is published to `ghcr.io/harmonizedx/opnresidex`.
 
 ```bash
-docker pull ghcr.io/harmonizedx/open-residency:v0.3.0
+docker pull ghcr.io/harmonizedx/opnresidex:v0.4.0
 ```
 
 To build locally instead:
@@ -91,7 +91,7 @@ helm install openres deploy/helm/openresidency \
 To reference an existing secret instead of chart-managed values, set
 `secrets.existingSecret=<name>`.
 
-The image defaults to the chart's `appVersion` (`v0.3.0` → `ghcr.io/harmonizedx/open-residency:v0.3.0`).
+The image defaults to the chart's `appVersion` (`v0.4.0` → `ghcr.io/harmonizedx/opnresidex:v0.4.0`).
 Set `image.tag` to run a different release, or `image.digest=sha256:…` to pin the exact bytes
 named on the release page — a digest wins over a tag when both are set.
 

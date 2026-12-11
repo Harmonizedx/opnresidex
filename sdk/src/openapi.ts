@@ -1449,7 +1449,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Look up non-sensitive residency status */
+        /**
+         * Look up non-sensitive residency status
+         * @description Any authenticated operator may read a status. The route is not public: a 200 against a 404 would tell any caller whether a person is registered, and where.
+         */
         get: {
             parameters: {
                 query?: never;
@@ -1469,6 +1472,13 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["ResidencyStatus"];
                     };
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Unknown residentId */
                 404: {
@@ -2501,6 +2511,13 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["ResidentAssurance"];
                     };
+                };
+                /** @description Missing or invalid operator credential */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Unknown residentId, or the record carries an assurance value that does not resolve to a governed profile (a register written before a profile was retired) */
                 404: {

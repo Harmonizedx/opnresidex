@@ -1,6 +1,6 @@
 {
   "name": "@openresidency/sdk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Typed client for the OpnResidex API: every operation in the server's OpenAPI description, with helpers for identity verification, residency, consent and SSO.",
   "license": "Apache-2.0",
   "author": "OpnResidex Admin <eng@harmonizedx.com>",
@@ -23,7 +23,10 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepublishOnly": "npm run build",

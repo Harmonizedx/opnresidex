@@ -12,34 +12,87 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
+## 0.4.0 — 2026-12-12
+
+What a jurisdiction needs to run a register under its own law, beyond issuing a credential: a
+residence rule, the step between issuing a credential and handing it over, a resident's view
+of who has read their record, the data-protection filings, applications an officer decides,
+self-enrolment, and notices between jurisdictions when a person moves. The project is renamed OpnResidex in this release.
+
+A minor bump, because several changes alter behaviour an adopter depends on. Those are listed
+first.
+
+### Upgrading from 0.3.0
+
+- **Apply the migrations** (`npx prisma migrate deploy`). Nine are added, all additive:
+  `residence_rule_inputs`, `credential_delivery`, `data_breach_register`, `arrival_notices`,
+  `self_enrolment`, `audit_hash_version`, `enrolment_applications`,
+  `address_authority_evidence` and `application_address_checks`. Rows written before them
+  read as "not recorded".
+- **If you deploy from the shipped Nigeria profile, enrolment applications are on.**
+  `config/countries/ng.yaml` now enables `enrolment.applications` and carries a
+  `credential.appealPath` that is a placeholder. Replace the appeal path with the office and
+  period your law provides, or switch applications off, before go-live.
+- **State the operator sign-in mode.** In production the service refuses to start unless
+  `operatorAuth.mode` is written in the config. It used to fall back to `sharedKey` silently.
+  To keep that behaviour, write `operatorAuth: { mode: sharedKey }`.
+- **Two reads now need an operator credential:** `GET /residency/{residentId}` and
+  `GET /residency/{residentId}/assurance`. They were open, and a 200 against a 404 told any
+  caller whether a person is registered and where. A service checking a credential uses
+  `POST /residency/verify`, which is unchanged. The OpenAPI description, `docs/API.md` and the
+  integration guide did not say so until this release; they do now.
+- **Pull the image from its new name.** `ghcr.io/harmonizedx/opnresidex:v0.4.0`. Releases up to
+  v0.3.0 stay at `ghcr.io/harmonizedx/open-residency`. Signatures and provenance for this
+  release name `Harmonizedx/opnresidex`; `SECURITY.md` has verification commands for both.
+- **Responses carry security headers**, including a Content-Security-Policy. A reverse proxy
+  that adds its own should not duplicate them.
+- **If you embed the core without the application, call `installShippedAdapters()`** (from
+  `src/adapters`) before reading configuration. The adapters for particular identity schemes,
+  the SMS aggregator presets and the cloud key signers now live outside `src/core`; the
+  application installs them itself, so a deployment of the shipped service changes nothing.
+- **`messaging.provider` is checked at load.** A code that is neither `LOG`, `GENERIC_HTTP`
+  nor an installed preset is refused at start-up, where a misspelt one used to start and fail
+  at the first send.
+- **The runtime is NestJS 12, on a current Node 22 image.** This matters only to a deployment that extends
+  the NestJS layer or builds its own image.
+- **The SDK adds methods and removes none.** `@openresidency/sdk@0.4.0` keeps its package name
+  and class names.
+
 ### Added
 
-**Address checks that take days, and a visit as its own kind of answer (ADR-0025).** Both
-are optional, and a jurisdiction that uses neither is unchanged.
+**A residence rule a jurisdiction can declare.** Policy in the country config, enforced only
+where proof of residence is required: `minimumDurationDays`, measured from when the evidence
+says residence began; `intentToResideSuffices`, where the law accepts a declared intention;
+`attestation.acceptedAttesterTypes`, which restricts attestations to listed kinds; and
+`modes.referenceAddress` and `modes.noFixedAbode`, for people with no ordinary dwelling, off
+unless admitted. A refusal names what was wrong. The record holds the rule's inputs; none of
+them is carried in the credential. Nothing changes for a policy that declares none of this.
+`npm run smoke:residence-rules`.
 
-An address authority may attest `agent_visit`: its agent visited the address and confirmed
-the person lives there (default ceiling `RAL2`). Like the other authority methods it is not
-accepted until a jurisdiction lists it, cannot be typed into a request, and leaves the
-decision recorded as automated unless a person bound the applicant.
+**Credential delivery, as its own record.** Which channel carried a credential (wallet,
+printed QR, paper, SMS link, USSD collection, agent handover), what happened and on whose
+word: `POST` and `GET /residency/{residentId}/credential/deliveries`. Events are appended,
+never edited. A deployment with a collection step sets `credential.activateOn:
+first_delivery`: the credential is `ISSUED` at issue and becomes `ACTIVE` on the first
+delivered or collected event. The default is unchanged: active on issue. Counts by channel
+and status are on the statistics report. `npm run smoke:delivery`.
 
-An authority may declare `start`, how a check is begun and where its reference is in the
-response, and `response.pendingFlag`, how it says "not yet". A pending answer is neither a
-match nor a refusal. Where the evidence otherwise gathered does not meet the policy,
-`POST /residency/issue` and `POST /enrolment/self/complete` return `pending` with
-`ADDRESS_CHECK_PENDING`, and **no refusal is recorded**.
+**A resident can see who has looked at their record.** `/me/access-log` lists every
+disclosure of the record, oldest first, with the actor reduced to a kind (an operator, a
+verifier, a relying party, a wallet) and the audit event id to quote in a complaint. Staff
+are never named. The resident proves the record is theirs by presenting the credential from a
+wallet, by a USSD session from the registered SIM, or by a one-time code;
+`selfService.accessLogFactors` chooses which are accepted, and the default accepts all three.
+`npm run smoke:access-log`.
 
-`POST /enrolment/applications/{id}/address-check` (registrar) begins a check with each
-eligible authority that declares `start`. The application keeps the references (one nullable
-column, additive migration) and moves to `EVIDENCE_PENDING`; approval supplies them to the
-engine and returns `evidence_pending` while a result is outstanding. Adds the audit action
-`enrolment.application.address-check` and `addressVerification.references`, keyed by
-authority id.
-
-The self-service channel now refuses, at load, any authority method other than a location
-match whose result request does not name the person: the applicant supplies the reference
-there, so a reference alone could be somebody else's check. There is no webhook and no
-background polling; a result is asked for when an officer approves. A check that was begun
-is not cancelled when its application is withdrawn or expires.
+**The data-protection kit.** `GET /admin/compliance/ropa` generates the record of processing
+activities from the live configuration, and `GET /admin/compliance/dpia` the facts an impact
+assessment starts from. Both are labelled skeletons, not filings, and list what the software
+cannot know. `/admin/compliance/breaches` is an append-only breach register whose
+notification clock runs from when the controller became aware. The regulator's name, trigger
+grounds and clock are data (`config/privacy/NG.json`); a country with no profile gets neutral
+wording and a 72-hour clock. New config: `dataProtection.dpo` and
+`dataProtection.supervisoryRegistration`.
 
 **Enrolment applications: a resident applies, an officer decides (ADR-0021).** Off by
 default, and on in the shipped Nigeria profile. `enrolment.applications.enabled` adds
@@ -115,31 +168,80 @@ background sweep (`SELF_ENROLMENT_PURGE_INTERVAL_SECONDS`), two audit actions
 (`enrolment.self.start`, `enrolment.self.complete`) and the SDK methods `startSelfEnrolment`
 and `completeSelfEnrolment`. The face-match step-up, service entry points and per-service
 minimum residence levels that ADR-0019 also describes are not implemented.
-### Fixed
 
-**`POST /residency/issue` dropped four inputs it documents.** `residenceSince`,
-`intentToReside` and `residenceMode` were validated and then not passed to the engine, and
-`address` was not accepted at all. Over HTTP a minimum-duration rule could be met only by
-evidence carrying its own start date, a reference address or no fixed abode could not be
-declared, and a jurisdiction anchoring on addresses refused every desk enrolment with
-`RESIDENCE_ADDRESS_REQUIRED`. The engine and its tests were correct; the route did not reach
-them. All four are now passed through.
+**Address checks that take days, and a visit as its own kind of answer (ADR-0025).** Both
+are optional, and a jurisdiction that uses neither is unchanged.
 
-**`residency.residence.methodCeiling` had to name every method.** The schema required a
-ceiling for all of them, so overriding one was refused at load. It now accepts any subset, as
-documented.
+An address authority may attest `agent_visit`: its agent visited the address and confirmed
+the person lives there (default ceiling `RAL2`). Like the other authority methods it is not
+accepted until a jurisdiction lists it, cannot be typed into a request, and leaves the
+decision recorded as automated unless a person bound the applicant.
 
-**`GET /audit/verify` reported an untouched audit chain as broken on PostgreSQL (ADR-0020).**
-An event's hash followed the order its metadata keys were written in, and `jsonb` returns
-them in a different order, so the first event with two keys out of that order failed. No test
-verified the chain on a database. The links between events were always checked correctly;
-what could not be detected was an edit to one event's content.
+An authority may declare `start`, how a check is begun and where its reference is in the
+response, and `response.pendingFlag`, how it says "not yet". A pending answer is neither a
+match nor a refusal. Where the evidence otherwise gathered does not meet the policy,
+`POST /residency/issue` and `POST /enrolment/self/complete` return `pending` with
+`ADDRESS_CHECK_PENDING`, and **no refusal is recorded**.
 
-New events are hashed over metadata with sorted keys. Existing events are verified by
-searching their key orderings, and no stored hash is rewritten. The response gains `legacy`,
-`legacyUnverifiable` and `legacyUnverifiableSeqs`; an older event whose metadata has more
-orderings than the search tries is reported there and is not treated as verified. Adds the
-`AuditEvent.hashVersion` column (additive migration, default 1).
+`POST /enrolment/applications/{id}/address-check` (registrar) begins a check with each
+eligible authority that declares `start`. The application keeps the references (one nullable
+column, additive migration) and moves to `EVIDENCE_PENDING`; approval supplies them to the
+engine and returns `evidence_pending` while a result is outstanding. Adds the audit action
+`enrolment.application.address-check` and `addressVerification.references`, keyed by
+authority id.
+
+The self-service channel now refuses, at load, any authority method other than a location
+match whose result request does not name the person: the applicant supplies the reference
+there, so a reference alone could be somebody else's check. There is no webhook and no
+background polling; a result is asked for when an officer approves. A check that was begun
+is not cancelled when its application is withdrawn or expires.
+
+**Arrival notices between federated jurisdictions, under a declared exclusivity rule.** When a
+person presents a peer's residency credential here and is registered here, the peer is told
+with a signed notice (`POST /federation/arrival-notices/outbound`) that names the credential
+and a hash of it as presented, and nothing about the person. A notice received from a peer
+(`POST /federation/arrival-notices`, public, the signature is the credential) is acted on by
+this deployment's declared rule for that peer: `none` notes it, `record` opens a conflict for a
+person, `suspend` and `end` act on the relationship once a grace period has run, through the
+ordinary lifecycle and attributed to the rule and the peer. A person resolves a conflict
+(`POST /federation/arrival-notices/{id}/resolve`): a pending one can be cancelled, a suspension
+reinstated; an ended relationship is terminal. Notices in both directions are listed and kept
+as evidence; undeliverable ones are retried by a sweep (`POST /federation/arrival-notices/sweep`,
+and on a timer, `ARRIVAL_NOTICE_SWEEP_SECONDS`). Two per-peer trust-list fields:
+`arrivalNoticeUrl` and `exclusivity` (default `record`, three days). Acceptance criterion 2
+passes; `npm run smoke:arrival-notice` and the store and end-to-end suites cover it. SDK:
+`receiveArrivalNotice`, `sendArrivalNotice`, `arrivalNotices`, `arrivalNotice`,
+`resolveArrivalNotice`, `sweepArrivalNotices`. Migration `20261013090000_arrival_notices`
+(additive). [ADR-0018](docs/adr/0018-arrival-notices-under-a-declared-exclusivity-rule.md).
+
+**Unit codes in ISO 3166-2.** A unit may declare `iso3166_2` beside its own `code`, and
+reconciling a reported locality tolerates this country's prefix: a register that says `NI`
+and a config that says `NG-NI` agree. The Nigeria config gains Kaduna and an ISO code on
+every unit. `npm run smoke:unit-codes`.
+
+**Five project acceptance criteria, and what each criterion serves.** Beside the nine from the
+project's specification, `npm run acceptance` now asserts five drawn from where registration
+programmes fail: a recorded, appealable decision for an applicant whose identifier does not
+verify; a credential not active until delivered where delivery is a step; a resident able to
+see who read their record; registration for a person with no fixed abode; and no origin field
+anywhere. Every criterion prints the external requirement it serves. At this release twelve
+of the fourteen pass, one is partial and one fails; the README says which and why.
+
+**Property-based tests for the code that reads input it did not write.** `npm run
+smoke:properties` generates inputs for the XML and CSV readers, resident IDs in every format a
+jurisdiction can configure, and the QR payload, and searches for one that breaks a stated
+property; a failure prints a seed that replays it. Part of `npm test` and of CI.
+
+**Guides.** [`docs/MIGRATION.md`](docs/MIGRATION.md) for carrying over an existing register,
+[`docs/DEPLOYMENT-GOVERNANCE.md`](docs/DEPLOYMENT-GOVERNANCE.md), a dated
+[`docs/ROADMAP.md`](docs/ROADMAP.md), a section in `docs/DEPLOY.md` on hosting in the
+jurisdiction's country, an index at [`docs/README.md`](docs/README.md), and issue and pull
+request templates.
+
+**SDK.** `recordCredentialDelivery`, `credentialDeliveries`, `accessLogFactors`,
+`accessLogStart`, `accessLog`, `accessLogPresentationStart`, `accessLogPresentation`,
+`recordOfProcessing`, `dpiaFacts`, `breaches`, `recordBreach`, and the enrolment-application,
+self-enrolment and arrival-notice methods named above.
 
 ### Changed
 
@@ -180,7 +282,7 @@ none is a profile for a named provider.
 OpenResidency, at `Harmonizedx/open-residency`. Old links redirect. Earlier entries in this file
 keep the name they were written under.
 
-What follows the repository's name moves with it, from the first release after v0.3.0: the
+What follows the repository's name moves with it, from this release: the
 container image is published to `ghcr.io/harmonizedx/opnresidex`, and release signatures and
 provenance name `Harmonizedx/opnresidex`. Releases up to v0.3.0 stay under
 `ghcr.io/harmonizedx/open-residency` and verify only against the old name; `SECURITY.md` gives
@@ -206,14 +308,65 @@ label. Passkeys are bound to the hostname, not to this name, and are unaffected.
 cancelled the sign-in"` in place of "Citizen aborted the flow"; the `error` code is still
 `access_denied`.
 
+**The acceptance suite is named for what it is.** `npm run acceptance` runs the project's own
+acceptance criteria (`scripts/acceptance-criteria.ts`, ratchet baseline
+`scripts/acceptance-baseline.json`, `ACCEPTANCE_UPDATE_BASELINE=1` to record an improvement).
+Its output no longer cites section numbers of the project's own specification, which is a
+working document and is not published; each criterion still prints the external requirement
+it serves, and the two tallies are unchanged. The signed release asset is now
+`ACCEPTANCE-CRITERIA.txt`, and the release-notes section is headed "Acceptance criteria".
+`docs/API.md` cites decision records instead of specification sections.
+[ADR-0017](docs/adr/0017-the-specification-is-a-working-document.md) records the decision
+and the trigger for revisiting it.
+
+**The documents agree with each other and with the code.** A review ahead of the Digital
+Public Good submission found the documents contradicting one another on fifteen points and
+out of date on more; those are corrected. Prose says "resident" where it said "citizen". The
+integration guide links accounts on the pairwise `sub`, not on `resident_id`.
+
+**NestJS 12, and a Node 22 image that keeps up.** The three NestJS runtime packages move to 12
+together. The runtime image moves to a Node 22 build carrying the October and November
+security releases, and Dependabot now tracks its digest within the Node 22 line.
+
+### Deprecated
+
+- `npm run conformance:orcs` is an alias for `npm run acceptance` and will be removed in the
+  next minor release.
+
 ### Fixed
+
+**`POST /residency/issue` dropped four inputs it documents.** `residenceSince`,
+`intentToReside` and `residenceMode` were validated and then not passed to the engine, and
+`address` was not accepted at all. Over HTTP a minimum-duration rule could be met only by
+evidence carrying its own start date, a reference address or no fixed abode could not be
+declared, and a jurisdiction anchoring on addresses refused every desk enrolment with
+`RESIDENCE_ADDRESS_REQUIRED`. The engine and its tests were correct; the route did not reach
+them. All four are now passed through.
+
+
+**`residency.residence.methodCeiling` had to name every method.** The schema required a
+ceiling for all of them, so overriding one was refused at load. It now accepts any subset, as
+documented.
+
+
+**`GET /audit/verify` reported an untouched audit chain as broken on PostgreSQL (ADR-0020).**
+An event's hash followed the order its metadata keys were written in, and `jsonb` returns
+them in a different order, so the first event with two keys out of that order failed. No test
+verified the chain on a database. The links between events were always checked correctly;
+what could not be detected was an edit to one event's content.
+
+New events are hashed over metadata with sorted keys. Existing events are verified by
+searching their key orderings, and no stored hash is rewritten. The response gains `legacy`,
+`legacyUnverifiable` and `legacyUnverifiableSeqs`; an older event whose metadata has more
+orderings than the search tries is reported there and is not treated as verified. Adds the
+`AuditEvent.hashVersion` column (additive migration, default 1).
 
 **The XML reader no longer crashes on a stray closing tag.** A response from a foundational
 source with an unbalanced `</x>` removed the document root, and the next piece of text raised
 a `TypeError`. The adapter caught it and the verification failed closed, so nothing was
 issued on bad input, but the failure was a crash and not a parse result. The reader now
 ignores the stray tag, as its own comment always said it did. Found by the property-based
-tests below.
+tests added in this release.
 
 **Findings from code scanning.**
 
@@ -240,6 +393,26 @@ tests below.
 
 ### Security
 
+**Four findings from a security review.**
+
+- A foundational adapter built without a subject pepper refuses. Seven places each fell back
+  to a published constant, which would have made every tokenised identifier enumerable
+  offline. Nothing reached those fallbacks, since the registry always passes a pepper; they
+  are removed so nothing can.
+- The operator sign-in mode must be stated in production, as described under **Upgrading**.
+- `GET /residency/{residentId}` and its assurance route sit behind the operator guard, as
+  described under **Upgrading**.
+- The service sends security headers: HSTS, `nosniff`, a referrer policy and a written-out
+  Content-Security-Policy with `frame-ancestors 'none'`. `/docs` loaded Swagger UI from a CDN
+  at a floating version with no integrity check; it is pinned to an exact version with
+  subresource integrity.
+
+**Dependency advisories cleared.** Advisories published since 0.3.0 against `zod`, `multer`,
+`body-parser`, `qs`, `undici`, `follow-redirects`, `fast-uri`, `proxy-addr`, `effect` and
+`cross-spawn` are resolved by moving to the patched versions. `npm audit` reports nothing,
+with and without development dependencies. Overrides are recorded in `SECURITY.md` with the
+condition for removing each.
+
 **The build and release pipeline is tightened.** No behaviour of the software changes.
 
 - Every GitHub Action the workflows use is pinned to a commit hash, not a tag that can be
@@ -250,49 +423,6 @@ tests below.
   can be checked from the downloaded files alone. `SECURITY.md` has the command.
 - `minimatch` is held at 11.0.10 under `@nestjs/cli` for GHSA-3924-r96c-gp9w (low severity,
   development only). `SECURITY.md` records the override and when to remove it.
-
-### Added
-
-**Property-based tests for the code that reads input it did not write.** `npm run
-smoke:properties` generates inputs for the XML and CSV readers, resident IDs in every format a
-jurisdiction can configure, and the QR payload, and searches for one that breaks a stated
-property; a failure prints a seed that replays it. Part of `npm test` and of CI.
-
-**Arrival notices between federated jurisdictions, under a declared exclusivity rule.** When a
-person presents a peer's residency credential here and is registered here, the peer is told
-with a signed notice (`POST /federation/arrival-notices/outbound`) that names the credential
-and a hash of it as presented, and nothing about the person. A notice received from a peer
-(`POST /federation/arrival-notices`, public, the signature is the credential) is acted on by
-this deployment's declared rule for that peer: `none` notes it, `record` opens a conflict for a
-person, `suspend` and `end` act on the relationship once a grace period has run, through the
-ordinary lifecycle and attributed to the rule and the peer. A person resolves a conflict
-(`POST /federation/arrival-notices/{id}/resolve`): a pending one can be cancelled, a suspension
-reinstated; an ended relationship is terminal. Notices in both directions are listed and kept
-as evidence; undeliverable ones are retried by a sweep (`POST /federation/arrival-notices/sweep`,
-and on a timer, `ARRIVAL_NOTICE_SWEEP_SECONDS`). Two per-peer trust-list fields:
-`arrivalNoticeUrl` and `exclusivity` (default `record`, three days). Acceptance criterion 2
-passes; `npm run smoke:arrival-notice` and the store and end-to-end suites cover it. SDK:
-`receiveArrivalNotice`, `sendArrivalNotice`, `arrivalNotices`, `arrivalNotice`,
-`resolveArrivalNotice`, `sweepArrivalNotices`. Migration `20261013090000_arrival_notices`
-(additive). [ADR-0018](docs/adr/0018-arrival-notices-under-a-declared-exclusivity-rule.md).
-
-### Changed
-
-**The acceptance suite is named for what it is.** `npm run acceptance` runs the project's own
-acceptance criteria (`scripts/acceptance-criteria.ts`, ratchet baseline
-`scripts/acceptance-baseline.json`, `ACCEPTANCE_UPDATE_BASELINE=1` to record an improvement).
-Its output no longer cites section numbers of the project's own specification, which is a
-working document and is not published; each criterion still prints the external requirement
-it serves, and the two tallies are unchanged. The signed release asset is now
-`ACCEPTANCE-CRITERIA.txt`, and the release-notes section is headed "Acceptance criteria".
-`docs/API.md` cites decision records instead of specification sections.
-[ADR-0017](docs/adr/0017-the-specification-is-a-working-document.md) records the decision
-and the trigger for revisiting it.
-
-### Deprecated
-
-- `npm run conformance:orcs` is an alias for `npm run acceptance` and will be removed in the
-  next minor release.
 
 ## 0.3.0 — 2026-10-02
 
