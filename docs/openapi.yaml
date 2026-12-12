@@ -266,6 +266,17 @@ paths:
         evidence only an operator can give, the answer is `refused` with
         `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a reference to contest it with, and where to
         obtain human review.
+
+
+        Where the jurisdiction declares `enrolment.selfService.faceMatch: required`, the
+        request also carries `faceCapture`. After the identity source has authenticated the
+        owner, and never before, the capture is put to the jurisdiction's biometric authority
+        against the portrait on the identity record. It is a step-up and never a substitute:
+        an applicant needs both. A capture that is missing, does not match, or comes back
+        without the authority's own statement that liveness was checked is `refused` with
+        `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, a reference, and `desk`, where an officer will
+        see the applicant. The capture is sent to the authority and is never stored, logged
+        or audited. There is no field in which a caller can assert a match or liveness.
       security: []
       requestBody:
         required: true
@@ -3839,6 +3850,84 @@ paths:
             Validation failed (unknown property, non-string, residentId over 128 or code over
             16 characters), or `invalid_request` when the code verified but the interaction
             cookie is missing, expired or unknown
+  /interaction/{uid}/enrol/start:
+    post:
+      tags: [sso]
+      summary: Begin a self-enrolment from a service's sign-in page
+      description: >
+        For a relying party the jurisdiction listed under
+        `enrolment.selfService.entryPoints`: a person who is not yet on the register enrols
+        from that service's sign-in page and is returned to it signed in. The hand-in is the
+        service's ordinary authorization request, which names no person and carries no
+        identifier, unit, binding or residence claim; everything about the applicant is typed
+        by the applicant here. The service and the return address are taken from the
+        interaction, never from this body.
+
+
+        Behaves as `POST /enrolment/self/start` does, with the same limits and the same
+        silence about which identifiers exist. 404 for a service that is not listed, a
+        jurisdiction that has not enabled self-enrolment, and a request without the
+        interaction cookie.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/InteractionUid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntryEnrolStartRequest'
+      responses:
+        '200':
+          description: The enrolment was started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reference, expiresAt]
+                properties:
+                  reference: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        '400': { description: "Malformed body, an undeclared unit, or a field the request schema does not declare" }
+        '404': { description: Not an entry point, or no such interaction }
+        '429': { description: "Too many requests from this address, too many starts for this identifier today, or too many enrolments already waiting" }
+        '503': { description: The identity source is not configured for this deployment }
+  /interaction/{uid}/enrol/complete:
+    post:
+      tags: [sso]
+      summary: Complete it, and sign the resident in to the service that sent them
+      description: >
+        Presents the reference with the one-time code and, where the jurisdiction requires a
+        face match, a `faceCapture`. An applicant who is enrolled, or who proves they already
+        were, is signed in: the answer is `signed_in` with `returnTo`, and following it
+        resumes the authorization request, which ends at the redirect URI that service
+        registered. The sign-in is recorded with `amr` `[otp]`, the identity source's code to
+        the owner's registered device, and `bio` beside it where a face match was passed. The
+        credential is not returned here.
+
+
+        Every other outcome is exactly what `POST /enrolment/self/complete` returns, and signs
+        nobody in.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/InteractionUid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntryEnrolCompleteRequest'
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntryEnrolOutcome'
+        '400': { description: "Malformed body, or a field the request schema does not declare" }
+        '404': { description: Not an entry point, or no such interaction }
+        '429': { description: Too many requests from this address }
+        '503': { description: The identity source is not configured for this deployment }
   /interaction/{uid}/webauthn/authenticate/start:
     post:
       tags: [sso]
@@ -3926,6 +4015,16 @@ paths:
         `openid` scope is recorded as the `subject_identifier` data category. If the consent
         register refuses the grant, a freshly minted grant is destroyed and the interaction
         is not finished. The interaction cookie must accompany the request.
+
+
+        Where the relying party has a `minimumResidenceLevel` and the resident's record is
+        below it, the sign-in still completes: that service's sector scope is recorded on the
+        grant as rejected and left out of the consent record, every other requested scope is
+        granted, and the consent page has said what is withheld, why, and where the level is
+        raised. A relying party with a minimum is the only kind that receives the
+        `residence_level` and `residence_method` claims, and `residence_level` is recorded as
+        a data category of its consent. A grant written when the answer was different is
+        destroyed and replaced, not reused.
       security: []
       parameters:
         - $ref: '#/components/parameters/InteractionUid'
@@ -5355,6 +5454,13 @@ components:
             never evidence: what counts is the authority's answer, and only for the methods the
             jurisdiction listed under `enrolment.selfService.addressVerification.accepts`.
         phone: { type: string, pattern: '^\+?[0-9]{6,20}$' }
+        faceCapture:
+          type: string
+          maxLength: 90000
+          description: >-
+            A live capture of the applicant's face, where the jurisdiction requires a match. A
+            sample for the biometric authority, never evidence and never stored. Reduce the
+            image before sending it: the request body is limited.
     SelfEnrolmentOutcome:
       oneOf:
         - type: object
@@ -5389,10 +5495,52 @@ components:
               properties:
                 path: { type: string }
                 withinDays: { type: integer }
+            desk:
+              type: string
+              description: >-
+                Where an enrolment officer will see the applicant (`enrolment.deskPath`).
+                Present when the refusal is `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`.
         - type: object
           required: [status]
           properties:
             status: { type: string, enum: [not_verified] }
+    EntryEnrolStartRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        Claims only, as for self-enrolment. No client, return address or country: those come
+        from the authorization request the interaction belongs to.
+      required: [subnationalUnit, identifiers]
+      properties:
+        subnationalUnit: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$' }
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+    EntryEnrolCompleteRequest:
+      type: object
+      additionalProperties: false
+      required: [reference, identifiers]
+      properties:
+        reference: { type: string, pattern: '^[A-Za-z0-9_-]{16,128}$' }
+        identifiers:
+          type: object
+          additionalProperties: { type: string }
+          description: The identifiers given at start, plus the one-time code.
+        residenceSince: { type: string, format: date }
+        intentToReside: { type: boolean }
+        faceCapture: { type: string, maxLength: 90000 }
+    EntryEnrolOutcome:
+      oneOf:
+        - type: object
+          description: Enrolled, or already enrolled, and signed in to the service that sent them.
+          required: [status, enrolment, returnTo]
+          properties:
+            status: { type: string, enum: [signed_in] }
+            enrolment: { type: string, enum: [issued, exists] }
+            returnTo:
+              type: string
+              description: Where the browser goes next to resume the authorization request.
+        - $ref: '#/components/schemas/SelfEnrolmentOutcome'
     # ---- new: referenced by /enrolment/upstream/callback -----------------------------------
     UpstreamIdentity:
       type: object

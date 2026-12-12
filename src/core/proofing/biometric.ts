@@ -30,8 +30,36 @@ export interface BiometricCapture {
   sample: string;
 }
 
+/**
+ * A capture matched against the IDENTITY RECORD, for a person who is not yet on the register
+ * (ADR-0019 s.3).
+ *
+ * `BiometricCapture` is keyed on a `residentId`, which an applicant enrolling does not have.
+ * What they have is the identifier the identity source knows them by, so that is what the
+ * authority is asked about. Only the identifiers the jurisdiction declared as non-secret
+ * inputs belong here: a one-time code is proof for the source and is no business of a
+ * matcher's. Face only: there is no unsupervised capture of a fingerprint on a person's own
+ * device that an authority will attest.
+ */
+export interface IdentityBiometricCapture {
+  countryCode: string;
+  /** The foundational identifiers, by the names the jurisdiction's config gives them. */
+  identifiers: Record<string, string>;
+  modality: 'face';
+  /** Opaque, transient capture. Never stored by this system. */
+  sample: string;
+}
+
 export interface BiometricMatchResult {
   matched: boolean;
+  /**
+   * Whether the authority states that it checked the capture was of a live person
+   * (presentation-attack detection). Set only from what the authority attested, never from
+   * anything the capturing device reported. Absent or false means it did not say so, and a
+   * caller that needs liveness must then treat the verdict as a non-match: a match without
+   * it proves that a photograph resembles the owner.
+   */
+  livenessChecked?: boolean;
   /** Match score if the authority reports one (0..1). Advisory; `matched` is the verdict. */
   score?: number;
   /** Which authoritative service attested the result, for the audit trail. */
@@ -48,6 +76,23 @@ export interface BiometricMatcher {
    * reason, never a thrown 500 that a caller might read as success.
    */
   match(capture: BiometricCapture): Promise<BiometricMatchResult>;
+  /**
+   * The same question about a person identified by their foundational identifier.
+   *
+   * Optional because not every authority can answer it: one that only holds templates for
+   * people this register enrolled cannot be asked about somebody it has not. A matcher
+   * without it cannot serve enrolment, and the caller refuses to proceed. Fail closed, as
+   * `match` does.
+   */
+  matchIdentity?(capture: IdentityBiometricCapture): Promise<BiometricMatchResult>;
+}
+
+/**
+ * Whether a verdict is one an unattended channel may rely on: a match, with the authority's
+ * own statement that liveness was checked. Everything else is a non-match.
+ */
+export function isLiveMatch(result: BiometricMatchResult): boolean {
+  return result.matched === true && result.livenessChecked === true;
 }
 
 /**
@@ -70,6 +115,26 @@ export class MockBiometricMatcher implements BiometricMatcher {
     const matched = capture.sample === `match:${capture.residentId}`;
     return {
       matched,
+      score: matched ? 0.99 : 0.0,
+      source: this.source,
+      modality: capture.modality,
+      reason: matched ? undefined : 'NO_MATCH',
+    };
+  }
+
+  /**
+   * The identity-keyed stand-in. `live-match:<identifier>` is "the authority matched the
+   * face and says it checked liveness"; `match:<identifier>` is a match with no liveness
+   * statement, so both halves of the rule can be exercised. The identifier is any one of the
+   * values supplied.
+   */
+  async matchIdentity(capture: IdentityBiometricCapture): Promise<BiometricMatchResult> {
+    const values = Object.values(capture.identifiers);
+    const live = values.some((v) => capture.sample === `live-match:${v}`);
+    const matched = live || values.some((v) => capture.sample === `match:${v}`);
+    return {
+      matched,
+      livenessChecked: live,
       score: matched ? 0.99 : 0.0,
       source: this.source,
       modality: capture.modality,
@@ -116,6 +181,21 @@ export interface BiometricHttpConfig {
     scorePath?: string;
     /** Dot-path to the authority's own name in the response, overriding `source`. */
     sourcePath?: string;
+    /**
+     * Where the authority states that liveness was checked, and the value that means it was.
+     * Undeclared, no verdict from this authority ever carries `livenessChecked`.
+     */
+    livenessFlag?: { path: string; equals?: unknown };
+    /**
+     * How to ask about a person by foundational identifier (`matchIdentity`). The path and
+     * body take `{identifier:<name>}`, `{modality}` and `{sample}`. Undeclared, this
+     * authority cannot be asked about somebody who is not yet on the register.
+     */
+    identity?: {
+      method?: 'POST' | 'GET';
+      path?: string;
+      bodyTemplate?: Record<string, string>;
+    };
   };
 }
 
@@ -134,6 +214,18 @@ function fill(template: string, capture: BiometricCapture): string {
     .replace(/\{modality\}/g, capture.modality)
     // The live sample is substituted ONLY into the outbound request to the authority. It is
     // never returned, logged, or stored; that is the whole custody model.
+    .replace(/\{sample\}/g, capture.sample);
+}
+
+/** Fill an identity-keyed template. An identifier the template names and nobody sent is empty. */
+function fillIdentity(template: string, capture: IdentityBiometricCapture, forUrl: boolean): string {
+  return template
+    .replace(/\{identifier:([A-Za-z0-9_.-]+)\}/g, (_m, name: string) => {
+      const value = capture.identifiers[name] ?? '';
+      return forUrl ? encodeURIComponent(value) : value;
+    })
+    .replace(/\{modality\}/g, capture.modality)
+    // As above: the sample goes into the outbound request and nowhere else.
     .replace(/\{sample\}/g, capture.sample);
 }
 
@@ -179,28 +271,66 @@ export class GenericHttpBiometricMatcher implements BiometricMatcher {
 
   async match(capture: BiometricCapture): Promise<BiometricMatchResult> {
     const req = this.cfg.request!;
+    const jsonBody: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.bodyTemplate ?? {})) jsonBody[k] = fill(v, capture);
+    return this.ask(capture.modality, req.method ?? 'POST', () => fill(req.path ?? '', capture), jsonBody);
+  }
+
+  /**
+   * Ask about a person by foundational identifier. Without `request.identity` there is no
+   * way to put the question, which is a non-match with a reason and not an error: the caller
+   * must be able to tell "this authority cannot be asked" from a thrown failure.
+   */
+  async matchIdentity(capture: IdentityBiometricCapture): Promise<BiometricMatchResult> {
+    const identity = this.cfg.request!.identity;
+    if (!identity) {
+      return {
+        matched: false,
+        source: this.cfg.source ?? 'biometric-authority',
+        modality: capture.modality,
+        reason: 'IDENTITY_MATCH_NOT_CONFIGURED',
+      };
+    }
+    const jsonBody: Record<string, string> = {};
+    for (const [k, v] of Object.entries(identity.bodyTemplate ?? {})) {
+      jsonBody[k] = fillIdentity(v, capture, false);
+    }
+    return this.ask(
+      capture.modality,
+      identity.method ?? 'POST',
+      () => fillIdentity(identity.path ?? '', capture, true),
+      jsonBody,
+    );
+  }
+
+  /** One request to the authority and its verdict. Every failure is a non-match. */
+  private async ask(
+    modality: BiometricModality,
+    method: 'POST' | 'GET',
+    path: () => string,
+    jsonBody: Record<string, string>,
+  ): Promise<BiometricMatchResult> {
+    const req = this.cfg.request!;
     const source = this.cfg.source ?? 'biometric-authority';
     const fail = (reason: string): BiometricMatchResult => ({
       matched: false,
       source,
-      modality: capture.modality,
+      modality,
       reason,
     });
 
     let body: unknown;
     try {
-      const url = new URL(fill(req.path ?? '', capture), this.cfg.baseUrl).toString();
-      const jsonBody: Record<string, string> = {};
-      for (const [k, v] of Object.entries(req.bodyTemplate ?? {})) jsonBody[k] = fill(v, capture);
+      const url = new URL(path(), this.cfg.baseUrl).toString();
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.cfg.timeoutMs ?? 8000);
       let res: Response;
       try {
         res = await this.fetchImpl(url, {
-          method: req.method ?? 'POST',
+          method,
           headers: { 'content-type': 'application/json', ...biometricAuthHeaders(this.cfg), ...(req.headers ?? {}) },
-          body: (req.method ?? 'POST') === 'GET' ? undefined : JSON.stringify(jsonBody),
+          body: method === 'GET' ? undefined : JSON.stringify(jsonBody),
           signal: controller.signal,
         });
       } finally {
@@ -219,12 +349,17 @@ export class GenericHttpBiometricMatcher implements BiometricMatcher {
     const matched = verdict === expected;
     const score = req.scorePath ? Number(readAt(body, req.scorePath)) : undefined;
     const attested = req.sourcePath ? readAt(body, req.sourcePath) : undefined;
+    // Liveness is the authority's statement or it is nothing. No declared flag, no statement.
+    const livenessChecked = req.livenessFlag
+      ? readAt(body, req.livenessFlag.path) === (req.livenessFlag.equals ?? true)
+      : false;
 
     return {
       matched,
+      ...(livenessChecked ? { livenessChecked } : {}),
       score: Number.isFinite(score) ? score : undefined,
       source: typeof attested === 'string' && attested ? attested : source,
-      modality: capture.modality,
+      modality,
       reason: matched ? undefined : 'NO_MATCH',
     };
   }

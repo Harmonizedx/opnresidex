@@ -214,7 +214,14 @@ export class PlatformService implements OnModuleDestroy {
     );
     // Self-enrolment (ADR-0019). Always constructed, and inert unless a jurisdiction enables
     // it: the service refuses a config that has not, and the routes answer 404 for one.
-    this.selfEnrolment = new SelfEnrolmentService(this.residency, this.selfEnrolmentStore, pepper);
+    this.selfEnrolment = new SelfEnrolmentService(
+      this.residency,
+      this.selfEnrolmentStore,
+      pepper,
+      undefined,
+      // The face match of ADR-0019 s.3 asks the jurisdiction's own biometric authority.
+      (cfg) => this.enrolmentMatcherFor(cfg),
+    );
     // Applications (ADR-0021). Inert unless a jurisdiction enables them, like the above. The
     // per-identifier attempt count shares self-enrolment's table: the hashes are scoped by
     // route, so neither can be used as a lookup key into the other.
@@ -383,6 +390,16 @@ export class PlatformService implements OnModuleDestroy {
     for (const cfg of this.configs.values()) this.addressAuthoritiesFor(cfg);
     if (this.biometric) {
       this.log.log(`Biometric step-up: ${defaultCfg?.biometric.provider} authority configured.`);
+    }
+    for (const cfg of this.listConfigs()) {
+      if (cfg.enrolment.selfService.faceMatch !== 'required') continue;
+      if (!this.enrolmentMatcherFor(cfg)?.matchIdentity) {
+        throw new Error(
+          `${cfg.countryCode}: enrolment.selfService.faceMatch is required, but the configured ` +
+            'biometric authority cannot be asked about a foundational identifier.',
+        );
+      }
+      this.log.log(`Self-enrolment face match: ${cfg.countryCode} asks the ${cfg.biometric.provider} authority.`);
     }
 
     // Federated peers' status lists. Fire-and-forget: another government's server is not
@@ -653,6 +670,24 @@ export class PlatformService implements OnModuleDestroy {
   getWebAuthn(): WebAuthnService {
     return this.webauthn;
   }
+  /**
+   * The biometric authority a jurisdiction declared, for the face match at self-enrolment.
+   *
+   * Built from the jurisdiction's own `biometric` block, since it is that jurisdiction's
+   * identity source whose portraits are matched, and kept: a matcher is a client, not a
+   * verdict. Built at start-up for every jurisdiction that requires a match, so a matcher
+   * that cannot be constructed -- the development one in production, a missing base URL --
+   * stops the deployment starting and is not discovered at somebody's enrolment.
+   */
+  private enrolmentMatchers = new Map<string, BiometricMatcher | null>();
+  enrolmentMatcherFor(cfg: CountryConfig): BiometricMatcher | null {
+    const key = cfg.countryCode;
+    if (!this.enrolmentMatchers.has(key)) {
+      this.enrolmentMatchers.set(key, buildBiometricMatcher(cfg.biometric));
+    }
+    return this.enrolmentMatchers.get(key) ?? null;
+  }
+
   /** The configured biometric authority for the AAL3 step-up, or null when none is set. */
   getBiometricMatcher(): BiometricMatcher | null {
     return this.biometric;

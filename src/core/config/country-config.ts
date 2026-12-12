@@ -703,6 +703,16 @@ const relyingPartySchema = z.object({
   /** OAuth redirect URIs. Must be the real callback URLs in production. */
   redirectUris: z.array(z.string()).nonempty(),
   postLogoutRedirectUris: z.array(z.string()).default([]),
+  /**
+   * The residence level this service needs of a resident (ADR-0019 s.8). Absent, no bar.
+   *
+   * A clinic may need none; a subsidy programme may need an attested residence. Declaring it
+   * is what lets a jurisdiction open self-enrolment without lowering the bar where the bar
+   * matters: a resident below it still signs in, and this service's sector scope is withheld
+   * from them, with the reason shown. It also makes this the only kind of relying party that
+   * is told the resident's `residence_level` and `residence_method` at sign-in.
+   */
+  minimumResidenceLevel: residenceLevelEnum.optional(),
 });
 
 /** OIDC identity-provider profile: the relying parties this deployment serves. */
@@ -944,6 +954,20 @@ const biometricSchema = z.object({
       matchedFlag: z.object({ path: z.string(), equals: z.unknown().optional() }),
       scorePath: z.string().optional(),
       sourcePath: z.string().optional(),
+      /** Where the authority states that liveness was checked, and the value meaning it was. */
+      livenessFlag: z.object({ path: z.string(), equals: z.unknown().optional() }).optional(),
+      /**
+       * How to ask about a person by foundational identifier, for somebody not yet on the
+       * register (ADR-0019 s.3). Path and body take `{identifier:<name>}`, `{modality}` and
+       * `{sample}`.
+       */
+      identity: z
+        .object({
+          method: z.enum(['POST', 'GET']).default('POST'),
+          path: z.string().default(''),
+          bodyTemplate: z.record(z.string(), z.string()).optional(),
+        })
+        .optional(),
     })
     .optional(),
 });
@@ -1292,6 +1316,25 @@ const selfEnrolmentSchema = z.object({
    */
   maxPendingChallenges: z.number().int().min(1).max(1_000_000).default(10_000),
   /**
+   * A face match on top of the source's own authentication (ADR-0019 s.3).
+   *
+   * A code sent to a phone proves control of the phone, and on this channel nobody is
+   * looking at who holds it. `required` adds a live capture matched, by the biometric
+   * authority, against the portrait the identity source holds. It is an addition and never an
+   * alternative: an applicant who passes one and not the other is refused. A capture that is
+   * missing, does not match, or comes back without the authority's statement that liveness
+   * was checked refuses with `SELF_SERVICE_FACE_MATCH_UNAVAILABLE` and refers the applicant
+   * to a desk. Off by default, because many identity sources offer no portrait match.
+   */
+  faceMatch: z.enum(['none', 'required']).default('none'),
+  /**
+   * Relying parties that may send an unenrolled person into this channel from their own
+   * sign-in and receive them back signed in (ADR-0019 s.8). Each is a `clientId` under
+   * `oidc.relyingParties`. Empty by default: a service not listed can still be reached by
+   * somebody who enrolled on their own; it cannot start the journey.
+   */
+  entryPoints: z.array(z.string().min(1)).default([]),
+  /**
    * What an address authority may contribute on this channel (ADR-0019 s.9, ADR-0022 s.6).
    *
    * `accepts` lists the methods an authority's answer may count as for a resident enrolling
@@ -1336,6 +1379,13 @@ const applicationsSchema = z.object({
 const enrolmentSchema = z.object({
   selfService: selfEnrolmentSchema.prefault({}),
   applications: applicationsSchema.prefault({}),
+  /**
+   * Where a person is seen by an enrolment officer: the office, its hours, what to bring.
+   * Shown to somebody the unattended routes could not serve -- an applicant whose face match
+   * failed, a resident whose residence level is below what a service needs. Only the
+   * jurisdiction knows it, so it is free text, like the appeal path.
+   */
+  deskPath: z.string().min(1).optional(),
 });
 
 export type SelfEnrolmentConfig = z.infer<typeof selfEnrolmentSchema>;
@@ -1526,6 +1576,102 @@ const countryConfigSchema = z
           message:
             'self-enrolment requires credential.appealPath: a refusal with nowhere to contest ' +
             'it is not one a person can act on.',
+        });
+      }
+    }
+    // The face match (ADR-0019 s.3). Declared without an authority that can give the verdict
+    // it depends on, it would refuse every applicant, or worse, be read as satisfied.
+    if (v.enrolment.selfService.faceMatch === 'required') {
+      const at = ['enrolment', 'selfService', 'faceMatch'];
+      const faceIssue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: at, message });
+      if (!v.enrolment.selfService.enabled) {
+        faceIssue('faceMatch: required has no effect unless enrolment.selfService.enabled is true.');
+      }
+      if (v.biometric.provider === 'NONE') {
+        faceIssue(
+          'faceMatch: required needs a biometric authority (biometric.provider). The verdict ' +
+            'has to come from an authority that holds the portrait; nothing the applicant\'s ' +
+            'device reports is read.',
+        );
+      }
+      if (v.biometric.provider === 'GENERIC_HTTP') {
+        if (!v.biometric.request?.identity) {
+          faceIssue(
+            'faceMatch: required needs biometric.request.identity: an applicant has no ' +
+              'residentId yet, so the authority must be asked about the foundational identifier.',
+          );
+        }
+        if (!v.biometric.request?.livenessFlag) {
+          faceIssue(
+            'faceMatch: required needs biometric.request.livenessFlag: a match without the ' +
+              'authority\'s statement that liveness was checked proves a photograph resembles ' +
+              'the owner, and is treated as a non-match.',
+          );
+        }
+      }
+      const owner = ownerAuthenticationOf(v.foundational.provider, {
+        authenticatesApplicant: v.foundational.authenticatesApplicant,
+      });
+      const typed = v.foundational.inputs.filter(
+        (i) => i.required && !i.secret && i.key !== owner?.proofInput,
+      );
+      if (owner?.challenge === 'redirect' || typed.length === 0) {
+        faceIssue(
+          'faceMatch: required needs a foundational identifier the applicant types, because ' +
+            'that is what the authority is asked about. A source the applicant signs in at ' +
+            'releases none to this request, and a face match for it is not built.',
+        );
+      }
+      if (!v.enrolment.deskPath) {
+        faceIssue(
+          'faceMatch: required needs enrolment.deskPath. Face matching fails unevenly across ' +
+            'people, cameras and lighting, and a person without a camera cannot attempt it, so ' +
+            'a failed match has to send the applicant somewhere a person will see them.',
+        );
+      }
+    }
+    // Entry points (ADR-0019 s.8): each must be a service this jurisdiction declared, and the
+    // channel they hand people into must exist and be one the sign-in page can carry.
+    v.enrolment.selfService.entryPoints.forEach((clientId, i) => {
+      const at = ['enrolment', 'selfService', 'entryPoints', i];
+      if (!v.oidc.relyingParties.some((rp) => rp.clientId === clientId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message: `entry point "${clientId}" is not a relying party declared under oidc.relyingParties`,
+        });
+      }
+    });
+    if (v.enrolment.selfService.entryPoints.length > 0) {
+      const at = ['enrolment', 'selfService', 'entryPoints'];
+      if (!v.enrolment.selfService.enabled) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message: 'entryPoints hand people into self-enrolment, which enrolment.selfService.enabled has not switched on.',
+        });
+      }
+      const owner = ownerAuthenticationOf(v.foundational.provider, {
+        authenticatesApplicant: v.foundational.authenticatesApplicant,
+      });
+      if (v.residency.residence.anchor === 'address') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'entryPoints are not built for a jurisdiction that anchors residency on addresses: ' +
+            'the enrolment step on a service\'s sign-in page does not collect one, so every ' +
+            'applicant it sent in would be refused.',
+        });
+      }
+      if (owner && owner.challenge !== 'otp') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: at,
+          message:
+            'entryPoints are built for a source that challenges the owner with a one-time ' +
+            'code. This source is one the applicant signs in at, and enrolling through it from ' +
+            'a service\'s sign-in page is not built.',
         });
       }
     }

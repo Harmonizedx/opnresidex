@@ -273,14 +273,14 @@ country the deployment does not serve. Neither route takes a credential.
   `{ "type": "redirect", "authorizationUrl" }` for a source the applicant signs in at.
 - `POST /enrolment/self/complete` — `{ countryCode, reference, identifiers }` with the proof
   added to `identifiers` (`otp`, or `code` after a redirect), and optionally `holderId`,
-  `residenceSince`, `intentToReside`, `address` and `phone`. Always answers 200 with a
-  `status`:
+  `residenceSince`, `intentToReside`, `address`, `phone` and, where the jurisdiction requires
+  a face match, `faceCapture`. Always answers 200 with a `status`:
 
   | `status` | Meaning |
   | --- | --- |
   | `issued` | Enrolled. Carries `residentId` and the `credential` (VC-JWT). |
   | `exists` | The applicant proved ownership and is already enrolled. Carries `residentId`. |
-  | `refused` | Ownership was proved and the jurisdiction's policy refused. Carries `reason`, a `reference` to contest it with, `appealPath` and `humanReview`. `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE` means the residence policy needs evidence only a desk can give. |
+  | `refused` | Ownership was proved and the jurisdiction's policy refused. Carries `reason`, a `reference` to contest it with, `appealPath` and `humanReview`. `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE` means the residence policy needs evidence only a desk can give. `SELF_SERVICE_FACE_MATCH_UNAVAILABLE` means a required face match was not passed, and the answer also carries `desk`, where an officer will see the applicant. |
   | `not_verified` | Anything that failed before ownership was proved. No reason is given, deliberately. |
 
 What to build against:
@@ -296,6 +296,18 @@ What to build against:
   supplies claims; evidence is what the deployment obtains from the identity source.
 - Both routes are limited per client address, separately from the global limit:
   `SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE` (default 10).
+- **A face match is a step-up, never a substitute** (`enrolment.selfService.faceMatch:
+  required`, off by default). `faceCapture` is a live capture of the applicant's face, at
+  most 90,000 characters, so reduce the image first. It is put to the jurisdiction's
+  biometric authority (`biometric`) only after the identity source has authenticated the
+  owner, against the portrait on the identity record, keyed on the identifier the applicant
+  typed. The applicant needs both: a right code with no capture, a capture that does not
+  match, or a match the authority does not say it checked for liveness is `refused` with
+  `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`. There is no field for a client to assert a match or
+  liveness, and one sent anyway is a 400. The capture is never stored, logged or audited;
+  the record keeps the authority's name beside the binding. Requires
+  `biometric.request.identity` and `biometric.request.livenessFlag` for an HTTP authority,
+  and `enrolment.deskPath`. Not built for a source the applicant signs in at.
 
 - **For a sign-in source, the page the provider redirects to finishes the job.** `start`
   returns the `authorizationUrl` to send the applicant to. The provider redirects back to the
@@ -444,6 +456,25 @@ The standard issuer and verifier interfaces, used by the W3C conformance suites.
 - Interaction (login/consent) pages under `/interaction/{uid}/*`: the credential-presentation,
   one-time-code and WebAuthn factors, then `confirm` and `abort`. Browser-driven; the provider
   redirects here when `/oidc/auth` needs a prompt.
+- **A service may send an unenrolled person in** where the jurisdiction lists it under
+  `enrolment.selfService.entryPoints`. Nothing changes for the service: it makes its ordinary
+  authorization request, which names no person and carries no identifier, unit or residence
+  claim. Its sign-in page then also offers enrolment
+  (`POST /interaction/{uid}/enrol/start`, `POST /interaction/{uid}/enrol/complete`), which
+  takes the applicant's own claims, runs the same self-enrolment as above, and on success
+  signs them in and returns them to the redirect URI of that request. A service not listed
+  gets 404 from both routes and a page with no enrolment on it. Built for a source that
+  challenges with a one-time code, and for a jurisdiction that anchors residency on units;
+  the page does not collect an address, a holder key or a contact number.
+- **A service may be given a bar**: `oidc.relyingParties[].minimumResidenceLevel` (`RAL0` to
+  `RAL3`; absent, no bar). A resident below it is still signed in. That service's sector
+  scope is withheld from the tokens and from the consent record, every other requested scope
+  is granted, and the consent page says what is withheld, what the service requires, what the
+  record shows, and where the level is raised (`enrolment.deskPath`). A service with a
+  minimum is the only kind that receives the `residence_level` and `residence_method` claims.
+  A resident who later reaches the level is asked to consent again and is granted the scope;
+  one who falls below it loses it at the next sign-in. A refresh token issued before a
+  change keeps its scope until it expires or the consent is withdrawn.
 - WebAuthn enrolment for residents: `POST /webauthn/register/start`, `POST /webauthn/register/finish`.
 
 ## Health

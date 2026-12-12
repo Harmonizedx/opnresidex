@@ -121,6 +121,9 @@ export class SelfEnrolmentController {
         intentToReside: body.intentToReside,
         address: body.address,
         addressVerification: body.addressVerification,
+        // Handed on to the biometric authority and to nothing else. It is not in the audit
+        // entry below and must not be added to it.
+        faceCapture: body.faceCapture,
       });
     } catch (e) {
       throw asServiceUnavailable(e);
@@ -167,6 +170,9 @@ export class SelfEnrolmentController {
         refusalReference: outcome.status === 'refused' ? outcome.reference : undefined,
         // Which address authorities were asked, and yes or no. Never the location capture.
         addressChecks: internal.addressChecks,
+        // The face match, where one was demanded: the verdict and the authority that gave
+        // it. Never the capture.
+        faceMatch: internal.faceMatch,
       },
     });
 

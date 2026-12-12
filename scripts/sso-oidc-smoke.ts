@@ -28,6 +28,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { buildOidcConfiguration } from '../src/sso/oidc.provider';
 import { parseCountryConfig, CountryConfig } from '../src/core/config/country-config';
 import { pairwiseSubject } from '../src/core/sso/pairwise';
+import { findRelyingParty, serviceAccessFor } from '../src/core/sso/service-access';
+import { writeScopes } from '../src/sso/service-grant';
 import { InMemoryOidcStore, OidcStore } from '../src/core/sso/oidc-store';
 import { ConsentService, InMemoryConsentStore } from '../src/core/consent/consent';
 import { LegalBasisRegistry, legalBasesForDeployment } from '../src/core/consent/legal-basis';
@@ -55,6 +57,10 @@ const RESIDENT_ID = 'KT-7F3A-9K2P';
 const CLIENT_ID = 'health';
 const CLIENT_SECRET = 'health-client-secret-for-tests';
 const REDIRECT_URI = 'https://health.katsina.example/callback';
+// A second service, which the jurisdiction says needs an attested residence (ADR-0019 s.8).
+const SUBSIDY_ID = 'subsidy';
+const SUBSIDY_SECRET = 'subsidy-client-secret-for-tests';
+const SUBSIDY_REDIRECT = 'https://subsidy.katsina.example/callback';
 
 const CONFIG: CountryConfig = parseCountryConfig({
   countryCode: 'NG',
@@ -79,6 +85,14 @@ const CONFIG: CountryConfig = parseCountryConfig({
         scopes: ['profile', 'residency'],
         redirectUris: [REDIRECT_URI],
       },
+      {
+        clientId: SUBSIDY_ID,
+        name: 'Katsina Subsidy Programme',
+        sector: 'subsidy',
+        scopes: ['profile'],
+        redirectUris: [SUBSIDY_REDIRECT],
+        minimumResidenceLevel: 'RAL2',
+      },
     ],
   },
 });
@@ -92,6 +106,8 @@ const RESIDENT_RECORD = {
   assuranceLevel: 'verified',
   provisional: false,
   person: { fullName: 'Amina Bello', givenName: 'Amina', familyName: 'Bello' },
+  // Below what the subsidy programme requires. Raised and lowered by the test further down.
+  residence: { assuranceLevel: 'RAL1', method: 'register_declared_residence' },
 };
 
 /**
@@ -155,6 +171,9 @@ async function consentServiceWithGrant(): Promise<{ svc: ConsentService; consent
  * the topology `deploy/helm` actually ships (`replicaCount: 2`) and the one a single-process
  * test cannot represent.
  */
+/** Every time a consent step ran, and for which client: a re-prompt is something to assert. */
+const consentPrompts: string[] = [];
+
 async function bootReplica(config: any): Promise<{ base: string; server: Server; provider: any }> {
   const app = express();
   app.use(urlencoded({ extended: false }));
@@ -177,9 +196,15 @@ async function bootReplica(config: any): Promise<{ base: string; server: Server;
         return;
       }
       if (prompt.name === 'consent') {
-        const grant = new provider.Grant({ accountId: RESIDENT_ID, clientId: String(params.client_id) });
-        grant.addOIDCScope(String(params.scope ?? 'openid'));
+        // As InteractionController.confirm does: the requested scopes go on the grant through
+        // the same function, which rejects the sector scope of a service whose minimum the
+        // resident does not reach.
+        const clientId = String(params.client_id);
+        const rp = findRelyingParty([CONFIG], clientId)?.rp;
+        const grant = new provider.Grant({ accountId: RESIDENT_ID, clientId });
+        writeScopes(grant, String(params.scope ?? 'openid'), rp, serviceAccessFor(rp, RESIDENT_RECORD as never));
         const grantId = await grant.save();
+        consentPrompts.push(clientId);
         const redirectTo = await provider.interactionResult(
           rawReq,
           rawRes,
@@ -277,13 +302,18 @@ function req(
  * end of the flow) or stops redirecting. Interaction routes complete themselves
  * server-side and redirect on, so the client only has to keep following.
  */
-async function followUntilRedirectUri(start: HttpResponse, base: string, jar: CookieJar): Promise<HttpResponse> {
+async function followUntilRedirectUri(
+  start: HttpResponse,
+  base: string,
+  jar: CookieJar,
+  redirectUri: string = REDIRECT_URI,
+): Promise<HttpResponse> {
   let res = start;
   let hops = 0;
   while (res.location && hops++ < 15) {
     const next = new URL(res.location, base).toString();
     if (process.env.DEBUG_OIDC) console.error(`  [hop ${hops}] ${res.status} -> ${next}`);
-    if (next.startsWith(REDIRECT_URI)) return res;
+    if (next.startsWith(redirectUri)) return res;
     res = await req('GET', next, jar);
   }
   if (process.env.DEBUG_OIDC) {
@@ -299,6 +329,7 @@ async function main() {
   console.log('\n== OpenResidency SSO/OIDC end-to-end flow ==\n');
 
   process.env.HEALTH_CLIENT_SECRET = CLIENT_SECRET;
+  process.env.SUBSIDY_CLIENT_SECRET = SUBSIDY_SECRET;
   process.env.OIDC_COOKIE_SECRET = 'oidc-cookie-secret-for-tests-0123456789';
 
   // extractable: true because the private key is exported to a JWK on the next line and
@@ -311,7 +342,7 @@ async function main() {
   const { svc: consentSvc, consentId } = await consentServiceWithGrant();
   const config = await buildOidcConfiguration(stubPlatform(oidcJwk, undefined, consentSvc));
   check('buildOidcConfiguration produced a config', !!config);
-  check('it registered the relying party as a client', (config.clients as unknown[]).length === 1);
+  check('it registered the relying parties as clients', (config.clients as unknown[]).length === 2);
   check('the config carries the OIDC signing key so the provider can sign', (config.jwks as any).keys[0].kid === 'oidc-key-1');
   check('pairwise subject type is enabled', ((config as any).subjectTypes ?? []).includes('pairwise'));
 
@@ -405,6 +436,97 @@ async function main() {
   const claims = JSON.parse(userinfo.body || '{}');
   check('userinfo releases the consented residency claim', claims.resident_id === RESIDENT_ID);
   check('userinfo sub matches the id_token sub (consistent pairwise id)', claims.sub === payload?.sub);
+  check(
+    'a service with no declared minimum is not told the residence level',
+    payload?.residence_level === undefined && claims.residence_level === undefined && claims.residence_method === undefined,
+    `id_token=${payload?.residence_level} userinfo=${claims.residence_level}`,
+  );
+
+  // --- A service with a minimum residence level (ADR-0019 s.8) --------------
+  //
+  // The jurisdiction says the subsidy programme needs RAL2. The resident is at RAL1. They
+  // are still signed in; what the programme does not get is its sector scope, and it is the
+  // one kind of service that is told the level. Driven through the real provider because
+  // the rule only holds if the provider's own consent and grant machinery agree with it.
+  console.log('\na service with a minimum residence level:');
+  const subsidyConsent = await consentSvc.grant({
+    subjectRef: 'tok_sso_oidc',
+    residentId: RESIDENT_ID,
+    relyingParty: SUBSIDY_ID,
+    purpose: 'Subsidy eligibility',
+    scopes: ['profile'],
+    dataCategories: ['subject_identifier', 'profile', 'residence_level'],
+    evidence: { method: 'sso_consent_screen', at: new Date().toISOString(), reference: 'interaction:sso-oidc-smoke-subsidy' },
+  });
+  if (!subsidyConsent.ok) throw new Error(`could not seed subsidy consent: ${subsidyConsent.reason}`);
+  const subsidyBasic = Buffer.from(`${SUBSIDY_ID}:${SUBSIDY_SECRET}`).toString('base64');
+  const subsidyJar = new CookieJar();
+  const signInToSubsidy = async () => {
+    const v = b64url(randomBytes(32));
+    const c = b64url(createHash('sha256').update(v).digest());
+    const promptsBefore = consentPrompts.filter((id) => id === SUBSIDY_ID).length;
+    const end = await followUntilRedirectUri(
+      await req(
+        'GET',
+        `${base}/oidc/auth?client_id=${SUBSIDY_ID}&response_type=code` +
+          `&scope=${encodeURIComponent('openid profile subsidy')}` +
+          `&redirect_uri=${encodeURIComponent(SUBSIDY_REDIRECT)}` +
+          `&code_challenge=${c}&code_challenge_method=S256&state=m`,
+        subsidyJar,
+      ),
+      base,
+      subsidyJar,
+      SUBSIDY_REDIRECT,
+    );
+    const cb = new URL(end.location ?? 'http://invalid');
+    const tokenRes2 = await req('POST', `${base}/oidc/token`, subsidyJar, {
+      headers: { authorization: `Basic ${subsidyBasic}` },
+      body: `grant_type=authorization_code&code=${cb.searchParams.get('code')}&redirect_uri=${encodeURIComponent(SUBSIDY_REDIRECT)}&code_verifier=${v}`,
+    });
+    const t = JSON.parse(tokenRes2.body || '{}');
+    let idToken: any = {};
+    try {
+      idToken = (await jwtVerify(t.id_token, jwks, { issuer: ISSUER, audience: SUBSIDY_ID })).payload;
+    } catch {
+      /* asserted by the caller through the fields it reads */
+    }
+    const me = await req('GET', `${base}/oidc/me`, subsidyJar, { headers: { authorization: `Bearer ${t.access_token}` } });
+    return {
+      returned: (end.location ?? '').startsWith(SUBSIDY_REDIRECT) && !!cb.searchParams.get('code'),
+      error: cb.searchParams.get('error'),
+      status: tokenRes2.status,
+      scope: String(t.scope ?? '').split(' '),
+      idToken,
+      userinfo: JSON.parse(me.body || '{}'),
+      prompted: consentPrompts.filter((id) => id === SUBSIDY_ID).length - promptsBefore,
+    };
+  };
+
+  const below = await signInToSubsidy();
+  check('below the minimum, the resident is still signed in', below.returned && below.status === 200, `error=${below.error} status=${below.status}`);
+  check('  the sector scope is withheld', !below.scope.includes('subsidy'), below.scope.join(' '));
+  check('  and nothing else is', below.scope.includes('openid') && below.scope.includes('profile'), below.scope.join(' '));
+  check('  the service is told the residence level', below.idToken.residence_level === 'RAL1', `residence_level=${below.idToken.residence_level}`);
+  check('  and the method it rests on', below.userinfo.residence_method === 'register_declared_residence', JSON.stringify(below.userinfo));
+  check('  identity is unaffected: a pairwise subject is issued', below.idToken.sub === pairwiseSubject(PEPPER, SUBSIDY_ID, RESIDENT_ID));
+
+  const again = await signInToSubsidy();
+  check('signing in again does not send the resident round the consent page', again.returned && again.prompted === 0, `prompted=${again.prompted}`);
+  check('  and the scope is still withheld', !again.scope.includes('subsidy'));
+
+  // The resident's residence is attested at a desk. Nothing about their consent changed,
+  // and they must not be kept out by a grant written when they fell short.
+  RESIDENT_RECORD.residence = { assuranceLevel: 'RAL2', method: 'authority_attestation' };
+  const reaches = await signInToSubsidy();
+  check('once the record reaches the minimum, consent is asked again', reaches.returned && reaches.prompted === 1, `prompted=${reaches.prompted}`);
+  check('  and the sector scope is granted', reaches.scope.includes('subsidy'), reaches.scope.join(' '));
+  check('  with the new level released', reaches.idToken.residence_level === 'RAL2' && reaches.userinfo.residence_method === 'authority_attestation');
+
+  // And the other way: a grant that carries the scope does not outlive the bar.
+  RESIDENT_RECORD.residence = { assuranceLevel: 'RAL1', method: 'register_declared_residence' };
+  const fallen = await signInToSubsidy();
+  check('a grant that carried the scope is not reused once the resident is below the bar', fallen.returned && fallen.prompted === 1, `prompted=${fallen.prompted}`);
+  check('  so the scope is withheld again', !fallen.scope.includes('subsidy'), fallen.scope.join(' '));
 
   // --- Withdrawing consent stops the claims, through the real provider ------
   //

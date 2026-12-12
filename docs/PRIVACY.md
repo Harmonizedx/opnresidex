@@ -36,6 +36,12 @@ DPG Standard in 2024.
 is tokenized, and does not survive the call. It is never stored, never logged, never returned
 in a response, and never placed in a credential or an SSO claim.
 
+**Never held either:** a face capture. Where a jurisdiction requires a face match at
+self-enrolment, the capture is sent to that jurisdiction's biometric authority with the
+identifier the applicant typed, and is not stored, logged or audited here. What is kept is
+that authority's name, beside the binding. The authority is a recipient, and the generated
+record of processing lists it.
+
 ## 2. Data minimisation
 
 Enforced structurally rather than by policy. The aggregate statistics export

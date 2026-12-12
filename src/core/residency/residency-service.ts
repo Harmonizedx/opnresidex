@@ -54,6 +54,8 @@ import {
   selectResidencyDue,
 } from '../privacy/retention';
 import {
+  BindingAttestation,
+  OwnerStepUpOutcome,
   ApplicantBinding,
   NO_BINDING,
   isBound,
@@ -239,6 +241,17 @@ export interface IssueResidencyRequest {
    * it is proved is returned without being recorded.
    */
   channel?: 'self_service';
+  /**
+   * Set only by `SelfEnrolmentService`, and read only on the self-service channel: a further
+   * check the jurisdiction demands of an applicant nobody is looking at (ADR-0019 s.3).
+   *
+   * Called once, after the identity source has authenticated the owner and never before, so
+   * that nothing about an identifier is put to a second authority on the word of a caller
+   * who has proved nothing. It is an addition: failing it refuses an applicant the source
+   * accepted, and passing it cannot stand in for the source. A function and not a field,
+   * because what it would otherwise carry is a live capture, and this request is logged.
+   */
+  ownerStepUp?: () => Promise<OwnerStepUpOutcome>;
 }
 
 /**
@@ -304,6 +317,13 @@ function retainableEvidence(ev: ResidenceEvidence): ResidenceEvidence {
   return out;
 }
 
+/**
+ * The refusal for a demanded face match that was not passed: no capture, no match, no
+ * liveness statement, or an authority that could not be asked. One reason for all of them,
+ * because the applicant's next step is the same: a desk.
+ */
+export const SELF_SERVICE_FACE_MATCH_UNAVAILABLE = 'SELF_SERVICE_FACE_MATCH_UNAVAILABLE';
+
 /** What a desk records for an applicant who has no foundational identifier (ADR-0016). */
 export type ReferralRequest = Pick<
   IssueResidencyRequest,
@@ -346,6 +366,8 @@ export type IssueResidencyResult =
       record: ResidentRecord;
       /** The address authorities asked, when any were. */
       addressChecks?: AddressCheckRecord[];
+      /** The step-up the jurisdiction demanded, when it did and the applicant passed it. */
+      stepUp?: BindingAttestation;
     }
   | { status: 'exists'; residentId: string; record: ResidentRecord }
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
@@ -366,6 +388,8 @@ export type IssueResidencyResult =
       ownerAuthenticated?: boolean;
       /** The address authorities asked before this refusal, when any were. */
       addressChecks?: AddressCheckRecord[];
+      /** Why a demanded step-up was not passed, and which authority was asked, for the audit. */
+      stepUpFailure?: { reason: string; source?: string };
     }
   | {
       /**
@@ -848,6 +872,24 @@ export class ResidencyService {
 
     const identity = result.identity!;
 
+    // 3b. The step-up a jurisdiction demands of an unattended applicant (ADR-0019 s.3).
+    //
+    // After ownership and before anything else, including `exists`: where a face match is
+    // required, a caller holding only the owner's phone has not yet proved they are the
+    // owner, and is told nothing an owner would be told. A refusal here is recorded, because
+    // the source did authenticate somebody and that person is owed a reference and a desk.
+    let stepUp: BindingAttestation | undefined;
+    if (selfService && req.ownerStepUp) {
+      const outcome = await req.ownerStepUp();
+      if (!outcome.ok) {
+        const refused = await this.refuse(cfg, req, SELF_SERVICE_FACE_MATCH_UNAVAILABLE, identity.subjectRef);
+        return refused.status === 'rejected'
+          ? { ...refused, stepUpFailure: { reason: outcome.reason, source: outcome.source } }
+          : refused;
+      }
+      stepUp = outcome.attestation;
+    }
+
     // 4. One person per (provider subject) per deployment: idempotent issuance.
     //
     // Idempotency is now conditional on the relationship still holding. Returning `exists`
@@ -1099,6 +1141,9 @@ export class ResidencyService {
     const evidenceRefs = [
       `binding:${binding.method}${binding.ref ? `:${binding.ref}` : ''}`,
       `residence:${residence.method}:${residence.level}`,
+      // The step-up is a second attestation beside the binding, with the authority that gave
+      // it. The binding above keeps the one method it holds (ADR-0019 s.7).
+      ...(stepUp ? [`binding:${stepUp.method}:${stepUp.source}:liveness`] : []),
     ];
     const relationship = newRelationship({
       // Purpose is recorded because §4.3 requires it and never read by anything. A deployment
@@ -1177,6 +1222,7 @@ export class ResidencyService {
       credentialJwt: issued.jwt,
       record,
       ...(addressChecks ? { addressChecks } : {}),
+      ...(stepUp ? { stepUp } : {}),
     };
   }
 

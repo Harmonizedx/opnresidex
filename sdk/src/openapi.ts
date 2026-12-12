@@ -310,6 +310,8 @@ export interface paths {
          *     Always 200 with a `status`. `not_verified` is every failure before the identity source confirmed the applicant owns the identity -- an unknown or expired reference, a wrong code, an identifier the source rejected -- and carries no reason, so that a caller who has proved nothing cannot tell which identifiers exist or are enrolled. `exists` and `refused` are returned only after ownership is proved.
          *
          *     The jurisdiction's residence policy applies as it does at a desk. Where it requires evidence only an operator can give, the answer is `refused` with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a reference to contest it with, and where to obtain human review.
+         *
+         *     Where the jurisdiction declares `enrolment.selfService.faceMatch: required`, the request also carries `faceCapture`. After the identity source has authenticated the owner, and never before, the capture is put to the jurisdiction's biometric authority against the portrait on the identity record. It is a step-up and never a substitute: an applicant needs both. A capture that is missing, does not match, or comes back without the authority's own statement that liveness was checked is `refused` with `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, a reference, and `desk`, where an officer will see the applicant. The capture is sent to the authority and is never stored, logged or audited. There is no field in which a caller can assert a match or liveness.
          */
         post: {
             parameters: {
@@ -7128,6 +7130,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/interaction/{uid}/enrol/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin a self-enrolment from a service's sign-in page
+         * @description For a relying party the jurisdiction listed under `enrolment.selfService.entryPoints`: a person who is not yet on the register enrols from that service's sign-in page and is returned to it signed in. The hand-in is the service's ordinary authorization request, which names no person and carries no identifier, unit, binding or residence claim; everything about the applicant is typed by the applicant here. The service and the return address are taken from the interaction, never from this body.
+         *
+         *     Behaves as `POST /enrolment/self/start` does, with the same limits and the same silence about which identifiers exist. 404 for a service that is not listed, a jurisdiction that has not enabled self-enrolment, and a request without the interaction cookie.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description The interaction id oidc-provider minted when the authorization request at `GET /oidc/auth` needed a human step. It arrives in the redirect the provider issues and is echoed in the resume URL `/oidc/auth/{uid}`; the interaction itself is looked up from the provider's `_interaction` cookie, not from this value. */
+                    uid: components["parameters"]["InteractionUid"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EntryEnrolStartRequest"];
+                };
+            };
+            responses: {
+                /** @description The enrolment was started */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            reference: string;
+                            /** Format: date-time */
+                            expiresAt: string;
+                        };
+                    };
+                };
+                /** @description Malformed body, an undeclared unit, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not an entry point */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address, too many starts for this identifier today, or too many enrolments already waiting */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/interaction/{uid}/enrol/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete it, and sign the resident in to the service that sent them
+         * @description Presents the reference with the one-time code and, where the jurisdiction requires a face match, a `faceCapture`. An applicant who is enrolled, or who proves they already were, is signed in: the answer is `signed_in` with `returnTo`, and following it resumes the authorization request, which ends at the redirect URI that service registered. The sign-in is recorded with `amr` `[otp]`, the identity source's code to the owner's registered device, and `bio` beside it where a face match was passed. The credential is not returned here.
+         *
+         *     Every other outcome is exactly what `POST /enrolment/self/complete` returns, and signs nobody in.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description The interaction id oidc-provider minted when the authorization request at `GET /oidc/auth` needed a human step. It arrives in the redirect the provider issues and is echoed in the resume URL `/oidc/auth/{uid}`; the interaction itself is looked up from the provider's `_interaction` cookie, not from this value. */
+                    uid: components["parameters"]["InteractionUid"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EntryEnrolCompleteRequest"];
+                };
+            };
+            responses: {
+                /** @description The outcome */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EntryEnrolOutcome"];
+                    };
+                };
+                /** @description Malformed body, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not an entry point */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/interaction/{uid}/webauthn/authenticate/start": {
         parameters: {
             query?: never;
@@ -7265,6 +7423,8 @@ export interface paths {
         /**
          * Approve the consent screen and resume the OIDC flow
          * @description Browser-only; the consent page's Allow button posts here with no body. Reuses the grant an active consent for this relying party already holds, or mints one, adds the requested scopes, and writes a consent record with `evidence.method` `sso_consent_screen` and `evidence.reference` `interaction:{uid}`, so a disputed grant can be checked against the session it was approved in. The `openid` scope is recorded as the `subject_identifier` data category. If the consent register refuses the grant, a freshly minted grant is destroyed and the interaction is not finished. The interaction cookie must accompany the request.
+         *
+         *     Where the relying party has a `minimumResidenceLevel` and the resident's record is below it, the sign-in still completes: that service's sector scope is recorded on the grant as rejected and left out of the consent record, every other requested scope is granted, and the consent page has said what is withheld, why, and where the level is raised. A relying party with a minimum is the only kind that receives the `residence_level` and `residence_method` claims, and `residence_level` is recorded as a data category of its consent. A grant written when the answer was different is destroyed and replaced, not reused.
          */
         post: {
             parameters: {
@@ -8579,6 +8739,8 @@ export interface components {
             /** @description A reference and a location capture for the jurisdiction's address authority. Samples, never evidence: what counts is the authority's answer, and only for the methods the jurisdiction listed under `enrolment.selfService.addressVerification.accepts`. */
             addressVerification?: components["schemas"]["AddressCheck"];
             phone?: string;
+            /** @description A live capture of the applicant's face, where the jurisdiction requires a match. A sample for the biometric authority, never evidence and never stored. Reduce the image before sending it: the request body is limited. */
+            faceCapture?: string;
         };
         SelfEnrolmentOutcome: {
             /** @enum {string} */
@@ -8606,10 +8768,38 @@ export interface components {
                 path: string;
                 withinDays?: number;
             };
+            /** @description Where an enrolment officer will see the applicant (`enrolment.deskPath`). Present when the refusal is `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`. */
+            desk?: string;
         } | {
             /** @enum {string} */
             status: "not_verified";
         };
+        /** @description Claims only, as for self-enrolment. No client, return address or country: those come from the authorization request the interaction belongs to. */
+        EntryEnrolStartRequest: {
+            subnationalUnit: string;
+            identifiers: {
+                [key: string]: string;
+            };
+        };
+        EntryEnrolCompleteRequest: {
+            reference: string;
+            /** @description The identifiers given at start, plus the one-time code. */
+            identifiers: {
+                [key: string]: string;
+            };
+            /** Format: date */
+            residenceSince?: string;
+            intentToReside?: boolean;
+            faceCapture?: string;
+        };
+        EntryEnrolOutcome: {
+            /** @enum {string} */
+            status: "signed_in";
+            /** @enum {string} */
+            enrolment: "issued" | "exists";
+            /** @description Where the browser goes next to resume the authorization request. */
+            returnTo: string;
+        } | components["schemas"]["SelfEnrolmentOutcome"];
         /** @description The identity an external OpenID Provider released, minimized. `authenticationRef` is an HMAC of the provider's pairwise subject under the deployment pepper -- never the raw `sub`, and NOT a residency `subjectRef` (ADR-0010). Any raw national identifier the provider released is withheld from this object entirely. */
         UpstreamIdentity: {
             authenticationRef: string;
