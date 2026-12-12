@@ -1,10 +1,12 @@
 # 19. Self-enrolment is a declared channel that contributes no evidence of its own
 
-- Status: Proposed — partly implemented. The channel of sections 1 to 7 exists, without the
-  face match of section 3: `npm run smoke:self-enrolment` asserts it. Section 9 is built by
+- Status: Accepted (2026-12-12) — sections 1 to 9 are built, within the limits "As built"
+  states. Section 9 is built by
   [ADR-0022](0022-address-verification-is-a-port-on-every-channel.md), which declares the
-  authority at the top level so a desk may use it too. Section 8 is not built.
-  "What the code does today" describes the code before any of it landed
+  authority at the top level so a desk may use it too. Not built: a face match or a service
+  entry point for a source the applicant signs in at; an entry point where residency is
+  anchored on addresses; and the NINAuth adapter of section 10, which waits on partner
+  access. "What the code does today" describes the code before any of it landed
 - Date: 2026-11-30
 - Relates to: [0004](0004-one-deployment-one-jurisdiction.md), [0005](0005-enrolment-capture-layer.md), [0008](0008-assurance-registry-maps-existing-vocabularies.md), [0010](0010-authentication-refs-are-not-residency-identities.md), [0011](0011-residency-anchor-is-a-jurisdiction-choice.md), [0013](0013-rate-limiting-identifies-the-caller.md), [0016](0016-applicants-without-a-foundational-identifier.md)
 
@@ -476,6 +478,100 @@ Every one of these is a declaration a jurisdiction makes, and none is implied by
 What a jurisdiction may declare is limited to what has been built and verified against the
 authority it names: a key that validates and does nothing is worse than an unsupported
 feature, because it looks supported (ADR-0005).
+
+## As built
+
+Sections 1 to 7 landed first, then section 9 through ADR-0022. The face match of section 3
+and the services of section 8 landed on 2026-12-12. The sections above are kept as written;
+this is what exists, and where it differs.
+
+**The setting is `faceMatch: none | required`**, as section 1 writes it.
+
+**The face match (section 3).** Each condition is met as follows.
+
+- *The verdict comes from the authority.* `SelfEnrolmentService` hands the capture to the
+  jurisdiction's `biometric` authority and reads only its answer. The request has a
+  `faceCapture` field and no field for a match or for liveness; one sent anyway is a 400.
+- *Liveness is part of the verdict.* The port's result gained `livenessChecked`, set only
+  from what the authority attested. For an HTTP authority it is read from
+  `biometric.request.livenessFlag`; undeclared, no verdict carries it. A match without it is
+  refused exactly as a non-match is.
+- *The match is against the identity record.* The port gained `matchIdentity`, keyed on the
+  foundational identifiers the applicant typed (`biometric.request.identity` for an HTTP
+  authority). The one-time code is not shown to the matcher.
+- *The capture is transient.* It is passed to the matcher and dropped. It is not on the
+  record, not in the credential, not in the audit entry and is redacted from logs. What is
+  kept is the authority's name, as an evidence reference beside the binding:
+  `binding:face_match:<authority>:liveness`. The binding itself stays
+  `authoritative_authentication` (section 7).
+- *Failing it is a referral.* Every failure -- no capture, no match, no liveness statement,
+  an authority that cannot be reached or cannot be asked about an identity -- refuses with
+  `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, is recorded as a refusal with its reference, appeal
+  path and human-review path, and returns `desk`.
+
+It runs after the source has authenticated the owner and before anything else, including
+`exists`, so a caller holding only the owner's phone is told nothing an owner would be told,
+and the matcher is never asked about an identifier on the word of somebody who has proved
+nothing.
+
+Three things go beyond the text above:
+
+1. `enrolment.deskPath` is new, and required with `faceMatch: required`. The record said a
+   failed match "refers the applicant to a desk" and named no place to refer them to.
+2. With `GENERIC_HTTP`, `biometric.request.identity` and `biometric.request.livenessFlag`
+   are required at load. Section 5 asked only that an authority be configured; one that
+   cannot be asked about an identity, or cannot say it checked liveness, would refuse every
+   applicant.
+3. A face match is refused at load for a source the applicant signs in at. Such a source
+   releases the identifier to the identity check and not to this request, so there is nothing
+   to ask the matcher about. That case is not built.
+
+"It is not the development matcher" (section 5) is enforced where the matcher is built, not
+at configuration load: the development matcher refuses to be constructed in production, and
+the matcher for every jurisdiction requiring a match is constructed at start-up.
+
+**Services (section 8).**
+
+- *Entry points.* The hand-in is the service's ordinary authorization request. For a service
+  listed in `entryPoints`, its sign-in page also offers enrolment, through
+  `POST /interaction/{uid}/enrol/start` and `/enrol/complete`, which call the same
+  `SelfEnrolmentService` as the self-service routes. On `issued` or `exists` the applicant is
+  signed in and the authorization request resumes, so the return address is the request's
+  `redirect_uri`, which the provider accepted only because that service registered it. The
+  service and the return address are read from the interaction; the request body has no
+  field for either.
+- *A service never supplies the decision.* Nothing in the authorization request is read as a
+  claim about the applicant.
+- *`minimumResidenceLevel`* is declared per relying party. `residence_level` and
+  `residence_method` are released to a relying party that declares one and to no other.
+- *Below the minimum* the sign-in completes; the sector scope is recorded on the grant as
+  rejected and left out of the consent record; and the consent page says what is withheld,
+  what the service requires, what the record shows, and where the level is raised
+  (`enrolment.deskPath`, or "an enrolment desk" when undeclared). A grant written when the
+  answer was different is not reused: a resident who reaches the level is asked to consent
+  again and granted the scope, and one who falls below loses it at the next sign-in.
+
+Limits:
+
+- Entry points are built for a source that challenges with a one-time code. For a source the
+  applicant signs in at, and where residency is anchored on addresses, declaring one fails
+  to load.
+- The enrolment step on a sign-in page collects the unit, the identifiers, when residence
+  began and the face capture. It does not collect an address, an address-authority
+  reference, a holder key or a contact number, and it does not return the credential: the
+  resident collects that into a wallet afterwards.
+- The minimum governs sign-ins. A refresh token issued before a change keeps its scope until
+  it expires or the consent is withdrawn.
+- The sign-in after an enrolment is recorded as a one-time code (`amr: otp`, AAL1), with
+  `bio` beside it where a face match was passed. That is what authenticated the person; the
+  record did not say how the session should be described.
+- The consequence stated below still holds: a resident below a service's minimum is told
+  where to go, and no route yet adds evidence to an existing record.
+
+Verified by `npm run smoke:self-enrolment-step-up`, by the service-minimum section of
+`npm run smoke:sso-oidc`, which drives the real OpenID provider, and by
+`scripts/service-entry-nest-e2e.cjs` under `npm run test:sso-e2e`, which drives the real
+application.
 
 ## Why
 

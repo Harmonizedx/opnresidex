@@ -111,4 +111,16 @@ export class SelfEnrolmentCompleteDto {
   @IsString()
   @Matches(/^\+?[0-9]{6,20}$/, { message: 'phone must be digits, optionally +-prefixed' })
   phone?: string;
+
+  /**
+   * A live face capture, where the jurisdiction requires a match. A sample for the biometric
+   * authority: never stored, logged or audited. There is no field for what the device thinks
+   * of the capture -- no match flag, no liveness flag -- because only the authority's
+   * verdict is read. Bounded so the request stays within the JSON body limit; a client
+   * reduces the image before sending it.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(90_000)
+  faceCapture?: string;
 }

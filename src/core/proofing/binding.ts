@@ -43,6 +43,29 @@ export interface ApplicantBinding {
 }
 
 /**
+ * A second attestation recorded beside a binding (ADR-0019 s.7).
+ *
+ * A binding holds one method, the strongest achieved. Where a jurisdiction demanded a face
+ * match on top of authentication at the source, the binding stays
+ * `authoritative_authentication` and the match is kept as this: an addition to the record,
+ * with the authority that gave the verdict, never a replacement for the method.
+ */
+export interface BindingAttestation {
+  method: 'face_match';
+  /** The authority that attested the match. */
+  source: string;
+  /** Always true here: a match the authority did not check for liveness is not recorded. */
+  livenessChecked: true;
+  score?: number;
+  verifiedAt: string;
+}
+
+/** What a step-up returned. A failure carries a reason for the audit trail, never a sample. */
+export type OwnerStepUpOutcome =
+  | { ok: true; attestation: BindingAttestation }
+  | { ok: false; reason: string; source?: string };
+
+/**
  * Strength ordering. A higher rank binds the applicant to the identity more strongly.
  * face_match and fingerprint_match are peers; authoritative authentication at the source
  * is strongest because the source itself vouched that the owner was present.

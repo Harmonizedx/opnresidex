@@ -199,7 +199,14 @@ export function recordOfProcessing(
   nowIso = new Date().toISOString(),
 ): RecordOfProcessing {
   const controller = cfg.dataProtection.controller ?? cfg.credential.issuerName;
-  const rps = cfg.oidc.relyingParties.map((rp) => `${rp.name ?? rp.clientId} (${rp.sector}; client ${rp.clientId})`);
+  // A service given a minimum residence level is told the resident's level and method at
+  // sign-in (ADR-0019 s.8). That is a further disclosure to that service, so it is stated.
+  const rps = cfg.oidc.relyingParties.map(
+    (rp) =>
+      `${rp.name ?? rp.clientId} (${rp.sector}; client ${rp.clientId}` +
+      (rp.minimumResidenceLevel ? '; also told the residence level and method' : '') +
+      ')',
+  );
   const peers = cfg.federation.trustedIssuers.map((p) => p.name ?? p.did);
   const bases = cfg.dataProtection.legalBases.map((b) => ({ id: b.id, kind: b.kind, instrument: b.instrument }));
   const baseRefs = bases.map((b) => b.id);
@@ -226,6 +233,15 @@ export function recordOfProcessing(
         'the resident, as a credential',
         'the foundational identity authority, as a verification request (identifier and date of birth)',
         ...addressAuthorityRecipients(cfg),
+        // Where a face match is demanded at self-enrolment, the capture and the identifier
+        // go to the biometric authority (ADR-0019 s.3). Nothing of it is kept here, and it is
+        // still a disclosure to a second organisation.
+        ...(cfg.enrolment.selfService.faceMatch === 'required'
+          ? [
+              `biometric authority ${cfg.biometric.source ?? cfg.biometric.provider}, as a face match at ` +
+                'self-enrolment carrying: a live face capture (not retained here), the foundational identifier',
+            ]
+          : []),
       ],
       retention,
       security,

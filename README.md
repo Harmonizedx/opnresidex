@@ -639,8 +639,22 @@ This repository is the generic public infrastructure, not a single-country app:
   What it does not do: a self-enrolled resident cannot later raise their residence level; a
   resident cannot submit a document for somebody to assess; and response **timing** is not
   equalised, so a patient observer may still tell a held identifier from an unknown one by
-  how long a start takes. The face-match step-up, services as entry points, per-service
-  minimum residence levels and address verification described in ADR-0019 are **not built**.
+  how long a start takes.
+
+  Three things a jurisdiction may add, each off by default. **A face match** on top of the
+  source's authentication (`enrolment.selfService.faceMatch: required`): a live capture is
+  matched by the jurisdiction's biometric authority against the portrait on the identity
+  record, counts only with that authority's own statement that liveness was checked, and is
+  never stored; an applicant who cannot pass it is refused with a reference and sent to a
+  desk. **Services as entry points** (`enrolment.selfService.entryPoints`): a listed service's
+  ordinary sign-in page also offers enrolment and returns the person signed in; the service
+  supplies nothing about them. **A bar per service**
+  (`oidc.relyingParties[].minimumResidenceLevel`): a resident below it still signs in, is
+  told why, and that service's scope is withheld. `npm run smoke:self-enrolment-step-up`
+  asserts these. Not built: a face match or an entry point for a source the applicant signs
+  in at, and an entry point where residency is anchored on addresses. A face match excludes
+  people without a camera and fails more often for some people than others; a jurisdiction
+  that requires it is choosing to send them to a desk.
 - **Enrolment capture is out of scope.** This issues a credential, not a card. There is no
   portrait capture or storage (a photo returned by a foundational source is dropped, never
   persisted), no printed ID-slip renderer, and no schema for local demographic fields — ward,

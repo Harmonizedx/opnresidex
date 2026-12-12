@@ -32,8 +32,8 @@ import type { DestinationStream, Logger, LoggerOptions } from 'pino';
 
 /**
  * Keys censored wherever they appear in a logged object, at the top level and up to three
- * levels down. `identifiers` is the applicant's national-ID submission; `sample` a live
- * biometric probe; `individualId` MOSIP's identifier; the rest are credentials of one kind or
+ * levels down. `identifiers` is the applicant's national-ID submission; `sample` and
+ * `faceCapture` a live biometric probe; `individualId` MOSIP's identifier; the rest are credentials of one kind or
  * another. `code` is broad on purpose: a one-time code and an OAuth authorization code are
  * both bearer secrets, and neither belongs in a log.
  */
@@ -43,6 +43,7 @@ export const SENSITIVE_KEYS: readonly string[] = [
   'aadhaar',
   'individualId',
   'sample',
+  'faceCapture',
   'password',
   'otp',
   'code',

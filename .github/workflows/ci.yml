@@ -240,6 +240,14 @@ jobs:
       - name: Self-enrolment (no applicant-supplied evidence, no oracle, start-up refusals)
         run: npm run smoke:self-enrolment
 
+      # What a jurisdiction adds on top of that channel (ADR-0019 s.3 and s.8). A face match
+      # is a step-up that cannot stand in for the source, counts only with the authority's
+      # own statement of liveness, and leaves no capture anywhere. A service's minimum
+      # withholds that service's scope and nothing else, and only such a service is told the
+      # residence level.
+      - name: Self-enrolment step-up and service bar (face match, liveness, minimum residence level)
+        run: npm run smoke:self-enrolment-step-up
+
       # Generated inputs, not chosen ones: the XML and CSV readers, resident IDs in every
       # configurable format, and the QR payload. A failure prints a seed that replays it.
       - name: Property-based tests (parsers and identifiers, generated inputs)

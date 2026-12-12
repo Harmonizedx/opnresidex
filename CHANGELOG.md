@@ -36,6 +36,37 @@ small-cell rule. Adds four nullable columns to `ResidencyRefusal` (additive migr
 criterion 10 passes. A credential for a person who will never hold an identifier is not
 built; ADR-0016 leaves it to a jurisdiction's declaration.
 
+**A face match at self-enrolment, as a step-up (ADR-0019).** Off by default.
+`enrolment.selfService.faceMatch: required` adds a live capture of the applicant's face,
+matched by the jurisdiction's biometric authority against the portrait on the identity
+record, on top of the identity source's own authentication. It is never a substitute: a
+right code with no capture, a capture that does not match, or a match the authority does not
+say it checked for liveness is refused with `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, a
+reference, and `desk`, where an officer will see the applicant.
+`POST /enrolment/self/complete` accepts `faceCapture` (at most 90,000 characters). The
+capture is sent to the authority and is never stored, logged or audited; the record keeps the
+authority's name beside the binding. The biometric port gains `matchIdentity`, keyed on the
+foundational identifier, and `livenessChecked` on its result; an HTTP authority declares
+`biometric.request.identity` and `biometric.request.livenessFlag`. New config:
+`enrolment.deskPath`, required with a face match. Not built for a source the applicant signs
+in at.
+
+**Services as entry points, and a bar per service (ADR-0019).** Both off by default.
+A relying party listed under `enrolment.selfService.entryPoints` may send an unenrolled
+person in: its ordinary sign-in page also offers enrolment
+(`POST /interaction/{uid}/enrol/start`, `POST /interaction/{uid}/enrol/complete`), and the
+person is returned signed in at the redirect URI of the service's own authorization request.
+The service supplies nothing about them. Built for a source that challenges with a one-time
+code and a jurisdiction that anchors residency on units.
+
+`oidc.relyingParties[].minimumResidenceLevel` states the residence level a service needs. A
+resident below it is still signed in; that service's sector scope is withheld from the tokens
+and the consent record, and the consent page says what is withheld, why, and where the level
+is raised. A relying party with a minimum, and no other, receives the `residence_level` and
+`residence_method` claims. A resident who later reaches the level is asked to consent again.
+A refresh token issued before a change keeps its scope until it expires. Adds
+`npm run smoke:self-enrolment-step-up`.
+
 ### Fixed
 
 **Wallet offers, credential deliveries and the statistics report failed in 0.4.0.** Three
