@@ -118,13 +118,17 @@ jobs:
 
       # sign-blob for the files; the image is signed by digest in the `image` job below,
       # because cosign signs images IN a registry and this job has nothing in one yet.
+      #
+      # One Sigstore bundle per file: the signature, the certificate and the transparency-log
+      # entry together, which is everything a verifier needs. cosign 3 writes nothing else --
+      # asked for a separate signature and certificate it stops with "must specify --bundle" --
+      # and releases up to v0.3.0, signed with cosign 2, carry a `.sig` and a `.pem` instead.
       - name: Sign the release artifacts
         run: |
+          set -euo pipefail
           for f in sbom.cyclonedx.json ACCEPTANCE-CRITERIA.txt "$ARCHIVE" SHA256SUMS; do
-            cosign sign-blob --yes \
-              --output-signature "${f}.sig" \
-              --output-certificate "${f}.pem" \
-              "$f"
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
+            test -s "${f}.sigstore.json"
           done
 
       # Provenance is the machine-checkable half: it records which workflow, at which commit,
@@ -179,10 +183,10 @@ jobs:
           fi
 
           gh release upload "$GITHUB_REF_NAME" \
-            sbom.cyclonedx.json sbom.cyclonedx.json.sig sbom.cyclonedx.json.pem \
-            ACCEPTANCE-CRITERIA.txt ACCEPTANCE-CRITERIA.txt.sig ACCEPTANCE-CRITERIA.txt.pem \
-            "$ARCHIVE" "${ARCHIVE}.sig" "${ARCHIVE}.pem" \
-            SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem \
+            sbom.cyclonedx.json sbom.cyclonedx.json.sigstore.json \
+            ACCEPTANCE-CRITERIA.txt ACCEPTANCE-CRITERIA.txt.sigstore.json \
+            "$ARCHIVE" "${ARCHIVE}.sigstore.json" \
+            SHA256SUMS SHA256SUMS.sigstore.json \
             provenance.intoto.jsonl \
             --clobber
 

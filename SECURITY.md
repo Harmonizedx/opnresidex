@@ -60,7 +60,7 @@ See `README.md` caveats and
 ## Verifying what you downloaded
 
 Every tagged release carries a CycloneDX SBOM, a source archive, `SHA256SUMS`, and a
-Sigstore signature and certificate for each.
+Sigstore signature for each.
 
 Signing is **keyless**. There is no long-lived private key to store, rotate, or leak: the
 signature is bound to the release workflow's OIDC identity, so what you verify is *"this was
@@ -76,15 +76,27 @@ built, and that does not change afterwards:
 | v0.3.0 and earlier | `Harmonizedx/open-residency` | `ghcr.io/harmonizedx/open-residency` |
 | After v0.3.0 | `Harmonizedx/opnresidex` | `ghcr.io/harmonizedx/opnresidex` |
 
-The `cosign` commands below accept either name. `gh attestation verify` takes one, so pass the
-name from the row that matches the release; a v0.3.0 file checked against the new name is
-refused.
+Each command below names the repository its release was signed as. `gh attestation verify`
+takes one name too, so pass the one from the row that matches the release; a v0.3.0 file
+checked against the new name is refused.
+
+Releases after v0.3.0 attach one Sigstore bundle per file, `<file>.sigstore.json`, holding the
+signature, the certificate and the transparency-log entry. Verify with cosign 3 or later:
+
+```bash
+cosign verify-blob sbom.cyclonedx.json \
+  --bundle sbom.cyclonedx.json.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/Harmonizedx/opnresidex/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+v0.3.0 and earlier attach a separate signature and certificate, `<file>.sig` and `<file>.pem`:
 
 ```bash
 cosign verify-blob sbom.cyclonedx.json \
   --signature sbom.cyclonedx.json.sig \
   --certificate sbom.cyclonedx.json.pem \
-  --certificate-identity-regexp '^https://github.com/Harmonizedx/(open-residency|opnresidex)/\.github/workflows/release\.yml@' \
+  --certificate-identity-regexp '^https://github.com/Harmonizedx/open-residency/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

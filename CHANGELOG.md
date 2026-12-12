@@ -44,6 +44,10 @@ first.
 - **Pull the image from its new name.** `ghcr.io/harmonizedx/opnresidex:v0.4.0`. Releases up to
   v0.3.0 stay at `ghcr.io/harmonizedx/open-residency`. Signatures and provenance for this
   release name `Harmonizedx/opnresidex`; `SECURITY.md` has verification commands for both.
+- **Release files are signed as Sigstore bundles.** Each asset has one `<file>.sigstore.json`
+  in place of the `.sig` and `.pem` pair, verified with `cosign verify-blob --bundle` (cosign 3
+  or later). A script that fetched the `.sig` and `.pem` of a release must change; `SECURITY.md`
+  has the command for each format.
 - **Responses carry security headers**, including a Content-Security-Policy. A reverse proxy
   that adds its own should not duplicate them.
 - **If you embed the core without the application, call `installShippedAdapters()`** (from

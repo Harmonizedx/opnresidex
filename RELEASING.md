@@ -111,9 +111,9 @@ this one.
    release whose artifacts silently failed to attach is worse than no release, because it looks
    complete.
 10. **Verify one file signature and the image signature yourself** before announcing. The
-    workflow emits a `.sig` and a `.pem` per asset, not a bundle:
+    workflow emits one Sigstore bundle per asset, `<asset>.sigstore.json` (cosign 3 or later):
     ```bash
-    cosign verify-blob SHA256SUMS --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
+    cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
       --certificate-identity-regexp '^https://github.com/Harmonizedx/opnresidex/\.github/workflows/release\.yml@' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
     cosign verify ghcr.io/harmonizedx/opnresidex@sha256:<digest from the release notes> \
@@ -121,7 +121,8 @@ this one.
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
     ```
     Releases up to v0.3.0 were built when the repository was `Harmonizedx/open-residency`, and
-    verify only against that name and the `ghcr.io/harmonizedx/open-residency` image.
+    verify only against that name and the `ghcr.io/harmonizedx/open-residency` image. They
+    carry a `.sig` and a `.pem` per asset, not a bundle; `SECURITY.md` has that command.
 11. **First release under a new image name: make the package public.** A container package
     created by a workflow is private until someone changes it — GHCR does not inherit the
     repository's visibility. This applied to the first release, and applies again to the first
