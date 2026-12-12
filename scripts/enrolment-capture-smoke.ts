@@ -176,6 +176,8 @@ async function main() {
     check('an attribute drawing on an undeclared dataset', !!dataset && /dataset/.test(dataset), dataset ?? 'loaded');
     const shadow = loads(issuerDid, { enrolment: { attributes: [{ key: 'fullName', label: 'Name', source: 'free-text' }] } });
     check('an attribute named for a field of the verified record', !!shadow && /resident's record/.test(shadow), shadow ?? 'loaded');
+    const builtIn = loads(issuerDid, { enrolment: { attributes: [{ key: 'constructor', label: 'C', source: 'free-text' }] } });
+    check('an attribute named for something every object already has', !!builtIn && /built into every object/.test(builtIn), builtIn ?? 'loaded');
     const twice = loads(issuerDid, { enrolment: { attributes: [ATTRIBUTES[2], ATTRIBUTES[2]] } });
     check('an attribute declared twice', !!twice && /twice/.test(twice), twice ?? 'loaded');
     const field = loads(issuerDid, { idDocument: { enabled: true, fields: ['residentId', 'ward'] } });
@@ -237,6 +239,12 @@ async function main() {
     check('free text past its length is refused', !tooLong.ok && tooLong.field === 'occupation');
     const control = prepareCapture(policy, { attributes: { lga: 'DR', occupation: 'a\u0007b' } }, { enrolling: true });
     check('a control character is refused', !control.ok && control.field === 'occupation');
+    // Declared by hand, past the loader: the engine must not read a built-in as a value.
+    const odd: CapturePolicy = { ...policy, attributes: [{ key: 'toString', label: 'T', source: 'free-text', required: true }] };
+    const oddMissing = prepareCapture(odd, { attributes: {} }, { enrolling: true });
+    check('a required attribute is not satisfied by a name every object has', !oddMissing.ok && oddMissing.reason === 'ENROLMENT_ATTRIBUTE_REQUIRED');
+    const proto = prepareCapture(policy, { attributes: JSON.parse('{"lga":"DR","__proto__":"x"}') }, { enrolling: true });
+    check('`__proto__` as a key is an undeclared attribute, not a prototype', !proto.ok && proto.reason === 'ENROLMENT_ATTRIBUTE_UNDECLARED' && proto.field === '__proto__');
     const notString = prepareCapture(policy, { attributes: { lga: 'DR', occupation: { nested: 1 } } }, { enrolling: true });
     check('a value that is not text is refused', !notString.ok && notString.field === 'occupation');
 
