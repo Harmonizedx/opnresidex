@@ -26,9 +26,16 @@ const { generateKeyPairSync } = require('node:crypto');
 
 let pass = 0;
 let fail = 0;
-function check(name, cond) {
+// `detail` is what the server said, shown only on failure. Callers were already passing it and
+// it was being dropped, so a failing assertion here said that it failed and not why. Line
+// breaks are removed because it comes from a response body and goes to a log.
+function check(name, cond, detail) {
   if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ ${name}`); }
+  else {
+    fail++;
+    console.log(`  ✗ ${name}`);
+    if (detail) console.log(`      ${String(detail).replace(/\n|\r/g, '')}`);
+  }
 }
 
 const PEPPER = 'identity-oidc-e2e-pepper';

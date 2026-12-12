@@ -14,7 +14,7 @@
  * pre-authorized code, a brute-forced PIN, an unbound credential request, and a proof
  * minted for a different audience.
  */
-import { SignJWT, generateKeyPair, exportJWK, importJWK, CryptoKey, JWK } from 'jose';
+import { SignJWT, generateKeyPair, exportJWK, CryptoKey, JWK } from 'jose';
 import { createPublicKey } from 'node:crypto';
 import { parseCountryConfig, CountryConfig } from '../src/core/config/country-config';
 import { ProviderRegistry } from '../src/core/foundational/registry';

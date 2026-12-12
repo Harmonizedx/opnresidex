@@ -11,7 +11,7 @@
  * only for the resident the caller names, and the controller gates that on a proven
  * factor -- exercised end-to-end in the Postgres e2e).
  */
-import { generateKeyPairSync, sign as edSign, createSign, createHash, randomBytes, KeyObject } from 'node:crypto';
+import { generateKeyPairSync, sign as edSign, createHash, randomBytes, KeyObject } from 'node:crypto';
 import {
   WebAuthnService,
   InMemoryWebAuthnChallengeStore,
