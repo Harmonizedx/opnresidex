@@ -171,6 +171,18 @@ prints one line per assertion, so a failure tells you what broke rather than whe
 
 CI runs all of these on every pull request, and builds the Docker image.
 
+### Test policy
+
+New functionality comes with tests of that functionality, in the same pull request. A new
+route, config option, adapter or rule adds assertions to the relevant `scripts/*.ts` suite, or
+a new suite wired into `npm test` and CI. A fix adds the case that would have caught the
+defect, and that case should fail without the fix. A pull request that changes behaviour and
+carries no test is sent back.
+
+Code that reads input it did not write (a parser, an identifier format, a payload scanned
+from paper) also gets a property in `scripts/property-smoke.ts`, so generated inputs are
+tried as well as chosen ones.
+
 ### The official W3C test suite
 
 `npm run test:w3c` runs [`w3c/vc-data-model-2.0-test-suite`](https://github.com/w3c/vc-data-model-2.0-test-suite)
