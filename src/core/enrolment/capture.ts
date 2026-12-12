@@ -187,19 +187,23 @@ export function prepareCapture(
     return { ok: false, reason: 'ENROLMENT_ATTRIBUTES_NOT_DECLARED' };
   }
   const declared = new Map(policy.attributes.map((a) => [a.key, a]));
-  const accepted: Record<string, string> = {};
+  // A Map, and written under the DECLARATION's key, never the request's: the name a value is
+  // stored under comes from the jurisdiction's configuration, and a plain object would also
+  // answer for names nobody supplied (`constructor`, `toString`), which is how a required
+  // attribute of such a name would read as present.
+  const accepted = new Map<string, string>();
   for (const key of suppliedKeys) {
     const decl = declared.get(key);
     if (!decl) return { ok: false, reason: 'ENROLMENT_ATTRIBUTE_UNDECLARED', field: key };
     const value = acceptValue(decl, supplied[key], policy);
     if (value === undefined) return { ok: false, reason: 'ENROLMENT_ATTRIBUTE_INVALID', field: key };
-    accepted[key] = value;
+    accepted.set(decl.key, value);
   }
   if (opts.enrolling) {
-    const missing = policy.attributes.find((a) => a.required && accepted[a.key] === undefined);
+    const missing = policy.attributes.find((a) => a.required && !accepted.has(a.key));
     if (missing) return { ok: false, reason: 'ENROLMENT_ATTRIBUTE_REQUIRED', field: missing.key };
   }
-  if (Object.keys(accepted).length > 0) out.attributes = accepted;
+  if (accepted.size > 0) out.attributes = Object.fromEntries(accepted);
 
   if (input.portrait) {
     if (policy.portrait.mode === 'none') return { ok: false, reason: 'PORTRAIT_NOT_ACCEPTED' };
@@ -316,9 +320,11 @@ export async function saveCapture(
  * which is for the jurisdiction's retention process to deal with, not a read.
  */
 export function readableCapture(policy: CapturePolicy, record: CaptureRecord): CaptureRecord {
-  const declared = new Set(policy.attributes.map((a) => a.key));
-  const attributes: Record<string, string> = {};
-  for (const [k, v] of Object.entries(record.attributes)) if (declared.has(k)) attributes[k] = v;
+  const attributes = Object.fromEntries(
+    policy.attributes
+      .filter((a) => Object.prototype.hasOwnProperty.call(record.attributes, a.key))
+      .map((a) => [a.key, record.attributes[a.key]]),
+  );
   const out: CaptureRecord = { ...record, attributes };
   if (policy.portrait.mode !== 'stored') delete out.portrait;
   return out;
