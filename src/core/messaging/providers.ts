@@ -206,9 +206,13 @@ export class LogProvider implements MessagingProvider {
   readonly code = 'LOG' as const;
 
   async send(msg: OutboundMessage): Promise<DeliveryResult> {
+    // The body is written out on purpose: that is what this development sender is, and a
+    // configuration has to acknowledge it to use it. Line breaks are removed so that a body
+    // cannot forge a second log entry.
+    const body = msg.body.replace(/\n|\r/g, '');
     // eslint-disable-next-line no-console
     console.warn(
-      `[messaging] DEV PROVIDER: would send to ${maskPhone(msg.to)}: ${msg.body} ` +
+      `[messaging] DEV PROVIDER: would send to ${maskPhone(msg.to)}: ${body} ` +
         `-- configure a real messaging.provider before production.`,
     );
     return { channel: 'log' };

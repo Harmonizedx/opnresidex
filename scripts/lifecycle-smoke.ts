@@ -32,7 +32,6 @@ import {
   canTransition,
   holdsNow,
   isTerminal,
-  newRelationship,
   relationshipOf,
 } from '../src/core/residency/lifecycle';
 
@@ -137,7 +136,6 @@ async function main() {
   console.log('\nno decision reads type or purpose:');
   // Every decision function, across every permutation of the two inert fields. If any
   // decision ever consults them, one of these permutations disagrees with the others.
-  let invariant = true;
   const outcomes = new Set<string>();
   for (const type of ALL_TYPES) {
     for (const purpose of PURPOSES) {
@@ -153,7 +151,7 @@ async function main() {
     }
   }
   // 5 x 5 from/to pairs, and nothing else may vary the answer.
-  invariant = outcomes.size === ALL_STATUSES.length * ALL_STATUSES.length;
+  const invariant = outcomes.size === ALL_STATUSES.length * ALL_STATUSES.length;
   check(
     'every decision is invariant under type and purpose',
     invariant,

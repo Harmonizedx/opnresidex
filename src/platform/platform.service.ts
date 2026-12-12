@@ -29,7 +29,7 @@ import { ApplicationService, EnrolmentApplication } from '../core/enrolment/appl
 import { ArrivalNoticeService } from '../core/residency/arrival-notice';
 import { Oid4vciService } from '../core/oid4vci/oid4vci-service';
 import { Oid4vpService } from '../core/oid4vp/oid4vp-service';
-import { OtpService, OtpSender } from '../core/sso/otp';
+import { OtpService } from '../core/sso/otp';
 import { SsoAuthService } from '../core/sso/sso-auth';
 import {
   UpstreamOidcClient,
@@ -73,7 +73,7 @@ import {
 } from '../prisma/prisma.service';
 import { tokenizeSubject } from '../core/foundational/util';
 import { IdentityLinkRegistry } from '../core/identity/identity-link';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { decryptContact, encryptContact } from '../core/messaging/contact-directory';
 import axios from 'axios';
 import { PRODUCT_NAME } from '../core/kernel/product';

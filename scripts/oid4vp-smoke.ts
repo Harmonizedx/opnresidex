@@ -19,7 +19,6 @@
  *   - a REVOKED credential
  */
 import { SignJWT, generateKeyPair, exportJWK, jwtVerify, CryptoKey, JWK } from 'jose';
-import { createPublicKey } from 'node:crypto';
 import { parseCountryConfig, CountryConfig } from '../src/core/config/country-config';
 import { ProviderRegistry } from '../src/core/foundational/registry';
 import { KeyStore } from '../src/core/credentials/keystore';
