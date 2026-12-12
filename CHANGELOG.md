@@ -36,6 +36,22 @@ small-cell rule. Adds four nullable columns to `ResidencyRefusal` (additive migr
 criterion 10 passes. A credential for a person who will never hold an identifier is not
 built; ADR-0016 leaves it to a jurisdiction's declaration.
 
+### Fixed
+
+**Wallet offers, credential deliveries and the statistics report failed in 0.4.0.** Three
+things answered 500 on a running deployment: `POST /openid4vci/offer` and the rest of the
+wallet issuance flow, `POST` and `GET /residency/{residentId}/credential/deliveries`, and
+`GET /admin/statistics` (the JSON report; the CSV was unaffected). A credential set to
+`activateOn: first_delivery` could therefore not be activated, because no delivery could be
+recorded. Enrolment, verification, sign-in and revocation were not affected, and no data was
+lost or written wrongly: the requests failed before reaching the database.
+
+The two database stores behind those routes had lost the marker that tells the application
+to hand them their database connection, when other stores were added above them in the same
+file in October. 0.3.0 does not have the fault. The end-to-end suite that runs on every pull
+request now asks the application container about every store it builds and drives one route
+through each of the two, so a store built without its connection fails the build.
+
 ## 0.4.0 — 2026-12-12
 
 What a jurisdiction needs to run a register under its own law, beyond issuing a credential: a
