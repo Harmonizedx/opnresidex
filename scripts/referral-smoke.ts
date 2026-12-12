@@ -124,7 +124,6 @@ async function main() {
   }
 
   console.log('\nthe referral is a record, and creates no person:');
-  let reference = '';
   {
     const { svc, refusals, store } = build();
     const before = Date.now();
@@ -137,7 +136,6 @@ async function main() {
     });
     check('the applicant is referred', r.status === 'referred', r.status);
     if (r.status !== 'referred') throw new Error('cannot continue');
-    reference = r.reference;
     check('  under the reason NO_FOUNDATIONAL_IDENTITY', r.reason === NO_FOUNDATIONAL_IDENTITY);
     check('  with a reference to bring back', /^REF(-[0-9A-Z]{4}){5}$/.test(r.reference), r.reference);
     check('  the appeal path', /Appeals Office/.test(r.appealPath));

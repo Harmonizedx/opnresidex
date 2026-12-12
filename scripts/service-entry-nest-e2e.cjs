@@ -324,7 +324,7 @@ oidc:
     const subsidyTokens = await consentAndTokens(SUBSIDY, sJar, back.body.returnTo, sEntry.verifier);
     check('the consent page says this service\'s access is withheld', /will not be given access to Subsidy services/.test(subsidyTokens.page.text), subsidyTokens.page.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 300));
     check('  what the service requires, and what the record shows', subsidyTokens.page.text.includes('(RAL2)') && /\(RAL[01]\)/.test(subsidyTokens.page.text));
-    check('  and where the level is raised', subsidyTokens.page.text.includes(DESK.replace(/,/g, ',')));
+    check('  and where the level is raised', subsidyTokens.page.text.includes(DESK));
     check('the sign-in still completes', subsidyTokens.callback.startsWith(SUBSIDY.redirect) && subsidyTokens.status === 200, `${subsidyTokens.status} ${subsidyTokens.callback}`);
     const grantedScope = String(subsidyTokens.tokens.scope).split(' ');
     check('  without the service\'s sector scope', !grantedScope.includes('subsidy'), grantedScope.join(' '));
