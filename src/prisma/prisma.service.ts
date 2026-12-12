@@ -536,14 +536,7 @@ export class PrismaAuditStore implements AuditStore {
   });
 }
 
-/**
- * Prisma-backed OpenID4VCI store: credential offers and single-use nonces.
- *
- * This has to be a shared store rather than process memory, because the Kubernetes
- * manifests run several replicas behind a load balancer. A wallet creates its offer on
- * one pod and redeems it on whichever pod the load balancer picks next; in-memory state
- * would make issuance fail roughly (1 - 1/replicas) of the time.
- */
+/** Prisma-backed breach register: append-only, read by the compliance routes. */
 @Injectable()
 export class PrismaBreachStore implements BreachStore {
   constructor(private prisma: PrismaService) {}
@@ -600,6 +593,15 @@ export class PrismaBreachStore implements BreachStore {
   }
 }
 
+/**
+ * Prisma-backed store for credential delivery events: appended, never edited.
+ *
+ * `@Injectable()` is what makes the compiler record the constructor's parameter types.
+ * Without it the container builds the class with no arguments, `prisma` is undefined, and
+ * every method fails at its first query -- while everything typechecks and every test that
+ * constructs the store by hand passes.
+ */
+@Injectable()
 export class PrismaDeliveryStore implements DeliveryStore {
   constructor(private prisma: PrismaService) {}
 
@@ -659,6 +661,15 @@ export class PrismaDeliveryStore implements DeliveryStore {
   }
 }
 
+/**
+ * Prisma-backed OpenID4VCI store: credential offers and single-use nonces.
+ *
+ * This has to be a shared store rather than process memory, because the Kubernetes
+ * manifests run several replicas behind a load balancer. A wallet creates its offer on
+ * one pod and redeems it on whichever pod the load balancer picks next; in-memory state
+ * would make issuance fail roughly (1 - 1/replicas) of the time.
+ */
+@Injectable()
 export class PrismaOid4vciStore implements Oid4vciStore {
   constructor(private prisma: PrismaService) {}
 
