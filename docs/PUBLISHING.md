@@ -43,7 +43,7 @@ npm owner ls @openresidency/sdk
 npm owner rm <personal-account> @openresidency/sdk
 ```
 
-### One-time setup, on npmjs.com
+### The trusted publisher, on npmjs.com
 
 Package page → Settings → **Trusted Publisher** → GitHub Actions:
 
@@ -53,6 +53,10 @@ Package page → Settings → **Trusted Publisher** → GitHub Actions:
 | Repository | `opnresidex` |
 | Workflow filename | `release.yml` |
 | Environment name | leave empty |
+| Allowed actions | allow `npm publish`; leave dist-tag management off |
+
+The workflow runs `npm publish`, so that action has to be allowed; it never manages dist-tags
+on their own, so that one stays off.
 
 Every field is case-sensitive and must be exact; the filename includes the extension. The
 repository field has to follow a rename of the repository: a publish from
@@ -60,6 +64,21 @@ repository field has to follow a rename of the repository: a publish from
 on the same settings page, set publishing access to **require two-factor authentication and
 disallow tokens**. Trusted publishers are unaffected by that setting, and it closes the
 token route for good.
+
+**This entry is not set once and forgotten: it can expire.** At the 0.4.0 release, on
+2026-12-12, the entry read "Status: Expired", though it named the right repository and
+workflow. npm then refuses the
+workflow exactly as if no publisher were configured: the `sdk` job fails at `npm publish` with
+`ENEEDAUTH`, "This command requires you to be logged in". Nothing in the job log says the
+entry expired; only the package's Settings page does. So:
+
+- **Before tagging a release**, open the package's Settings page and confirm the entry is
+  listed without "Expired".
+- **If it has expired**, delete it and add a new one with the values above, which is what
+  npm's own page says to do.
+- **If a release has already failed on it**, fix the entry and re-run only the failed job
+  (`gh run rerun <run-id> --failed`). The tag, the release and the image are unaffected, and
+  no new tag is needed.
 
 ### If the workflow cannot publish
 

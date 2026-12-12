@@ -80,6 +80,9 @@ this one.
    or from a previous release. Running it here is so nothing in the result surprises you.
 4. **`npm run conformance:mosip`** passes. It gates the build and exits non-zero on any non-PASS.
 5. **No known unfixed high-severity advisory.** `npm audit` at the CI gate's level.
+   **And the npm trusted publisher has not expired**: the package's Settings page on
+   npmjs.com lists it without "Expired" (`docs/PUBLISHING.md`). It expired once, unnoticed,
+   and the SDK job failed after the tag was already out.
 6. **CHANGELOG updated.** Move `[Unreleased]` into the new version with today's date. Every
    entry names what an adopter would notice, not what the diff touched.
 7. **Version bumped** in `package.json`, `package-lock.json` and `sdk/package.json`, matching
@@ -141,8 +144,11 @@ this one.
     `+ @openresidency/sdk@<version>` line in the job log. While it is held, do not bump the
     version, do not move the tag, and do not treat a rerun's
     `E409 Cannot publish over previously staged version` as a failure: it is the registry
-    saying it already has the version. If the job could not publish at all, the manual
-    fallback is in `docs/PUBLISHING.md`.
+    saying it already has the version. If the job fails at `npm publish` with `ENEEDAUTH`,
+    the trusted publisher entry on npmjs.com has expired or no longer names this repository:
+    `docs/PUBLISHING.md` says how to replace it, and then `gh run rerun <run-id> --failed`
+    publishes without a new tag. If the job could not publish at all, the manual fallback is
+    in the same document.
 
 ## Security releases
 
