@@ -2003,6 +2003,291 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/residency/{residentId}/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                residentId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * What the enrolment counter holds for a resident beside the record
+         * @description The local fields the jurisdiction declared under `enrolment.attributes`, and the portrait where `enrolment.portrait.mode` is `stored`. None of it is on the resident's record, in the credential, in a sign-in claim or in the statistics export: it is kept in storage of its own.
+         *
+         *     Only what the jurisdiction declares today is returned. A field it has since stopped declaring, or a portrait kept under a mode it has since left, is not shown. The read is recorded as a disclosure and appears in the resident's own access log. Requires the `registrar` role.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The capture. Empty for a resident with none. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentCapture"];
+                    };
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Correct or add to a resident's capture
+         * @description Attributes are merged: a field not named is left as it was, and a required attribute is not required again. A portrait replaces the one held, and is accepted only where the jurisdiction's mode is `stored`. Each value is held to its declaration. The audit entry names the fields changed and never their values. Requires the `registrar` role.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EnrolmentCaptureRequest"];
+                };
+            };
+            responses: {
+                /** @description The capture after the change. The portrait is summarised, not returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            residentId: string;
+                            attributes: {
+                                [key: string]: string;
+                            };
+                            portrait: {
+                                mime?: string;
+                                /** Format: date-time */
+                                capturedAt?: string;
+                            } | null;
+                            /** Format: date-time */
+                            updatedAt: string | null;
+                        };
+                    };
+                };
+                /** @description An undeclared property, or the engine refused the capture: `error` is one of `ENROLMENT_ATTRIBUTES_NOT_DECLARED`, `ENROLMENT_ATTRIBUTE_UNDECLARED`, `ENROLMENT_ATTRIBUTE_INVALID`, `PORTRAIT_NOT_ACCEPTED`, `PORTRAIT_NOT_STORED`, `PORTRAIT_TOO_LARGE` or `PORTRAIT_INVALID`, with `field` naming the attribute. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The request is larger than the jurisdiction's portrait limit allows */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/capture/portrait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a resident's stored portrait
+         * @description Removes the photograph and keeps the rest of the capture. Requires the `registrar` role.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Removed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            residentId: string;
+                            removed: boolean;
+                        };
+                    };
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/id-document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The printed ID document for a resident, as SVG
+         * @description Rendered from the jurisdiction's `idDocument` configuration: size, palette, logo, fields, labels and footer. The QR on it is the credential itself (or its pointer form when the credential is too large for one code), never a block of the person's fields beside a link, so the paper verifies offline by the same mechanism a wallet does.
+         *
+         *     The caller supplies the credential, because the register does not keep one. It is verified, and must be this resident's, before anything is drawn. Requires the `registrar` role. Answers 404 where the jurisdiction has not enabled the document.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description The resident's credential (VC-JWT), as issued. */
+                        credential: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The document */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/svg+xml": string;
+                    };
+                };
+                /** @description `CREDENTIAL_NOT_VALID` (it does not verify; `reason` says why) or `CREDENTIAL_NOT_THIS_RESIDENT`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/residency/referrals": {
         parameters: {
             query?: never;
@@ -7885,9 +8170,46 @@ export interface components {
             addressVerification?: components["schemas"]["AddressCheck"];
             /** @description The applicant's contact number. Only an E.164 value (`+` followed by 7-15 digits) is kept; anything else passes validation and is silently discarded. Stored as a hash for USSD matching, and as ciphertext only under `contactDirectory.mode: encrypted`. Never written to the credential, the audit log or any response. */
             phone?: string;
+            /** @description Local fields the jurisdiction declared under `enrolment.attributes`, by key. Each value is held to its declaration, a required one must be present, and an undeclared key is refused (400, before anything is verified or issued). Stored beside the record, never on it, and never in the credential. */
+            attributes?: {
+                [key: string]: string;
+            };
+            portrait?: components["schemas"]["Portrait"];
             /** @description The reference of an earlier referral for this person (`POST /residency/referrals`). The residence evidence kept from that visit is counted beside whatever this request carries, under the same policy, and the referral is marked completed when a credential is issued. It contributes nothing about identity. A reference that names no open referral returns `rejected` with `REFERRAL_NOT_FOUND` or `REFERRAL_ALREADY_COMPLETED`, and no refusal is recorded for it. */
             referralReference?: string;
             offline?: boolean;
+        };
+        /** @description A photograph taken at the desk. Accepted only where `enrolment.portrait.mode` is `transient` (matched and discarded) or `stored` (kept, under the declared legal basis). The bytes must be the image type stated. */
+        Portrait: {
+            /** @enum {string} */
+            mime: "image/jpeg" | "image/png";
+            /** @description Base64. */
+            data: string;
+        };
+        EnrolmentCaptureRequest: {
+            attributes?: {
+                [key: string]: string;
+            };
+            portrait?: components["schemas"]["Portrait"];
+        };
+        EnrolmentCapture: {
+            residentId: string;
+            attributes: {
+                [key: string]: string;
+            };
+            portrait: {
+                /** @enum {string} */
+                mime?: "image/jpeg" | "image/png";
+                /** @description Base64. */
+                data?: string;
+                /** @description The legal basis in force when it was stored. */
+                legalBasisRef?: string;
+                /** Format: date-time */
+                capturedAt?: string;
+                capturedBy?: string;
+            } | null;
+            /** Format: date-time */
+            updatedAt: string | null;
         };
         /** @description An applicant with no foundational identifier. There is deliberately no identifier, name or contact field: the register cannot verify this person and keeps nothing that says who they are. */
         ReferralRequest: {

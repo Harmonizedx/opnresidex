@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { join } from 'node:path';
+import { extname, isAbsolute, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { ResidentIdSource, buildResidentIdSource } from '../core/residency/resident-id-source';
+import { AttributeDeclaration, CapturePolicy, CaptureStore } from '../core/enrolment/capture';
+import { EmbeddedImage } from '../core/enrolment/id-document';
+
+const ID_DOCUMENT_LOGO_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+};
 import { JWK } from 'jose';
 import { CountryConfig, loadCountryConfigs } from '../core/config/country-config';
 import { installShippedAdapters } from '../adapters';
@@ -57,6 +68,7 @@ import {
   PrismaOid4vpStore,
   PrismaOidcStore,
   PrismaRefusalStore,
+  PrismaCaptureStore,
   PrismaSelfEnrolmentStore,
   PrismaApplicationStore,
   PrismaIdentityLinkStore,
@@ -145,6 +157,7 @@ export class PlatformService implements OnModuleDestroy {
     private breachStore: PrismaBreachStore,
     private selfEnrolmentStore: PrismaSelfEnrolmentStore,
     private applicationStore: PrismaApplicationStore,
+    private captureStore: PrismaCaptureStore,
   ) {}
 
   private initialized = false;
@@ -211,6 +224,7 @@ export class PlatformService implements OnModuleDestroy {
       this.identityLinks,
       this.deliveryStore,
       (cfg) => this.addressAuthoritiesFor(cfg),
+      { store: this.captureStore, residentIdSourceFor: (cfg) => this.residentIdSourceFor(cfg) },
     );
     // Self-enrolment (ADR-0019). Always constructed, and inert unless a jurisdiction enables
     // it: the service refuses a config that has not, and the routes answer 404 for one.
@@ -388,6 +402,12 @@ export class PlatformService implements OnModuleDestroy {
     // default (no step-up offered). Fail-closed by contract -- see GenericHttpBiometricMatcher.
     this.biometric = buildBiometricMatcher(defaultCfg?.biometric);
     for (const cfg of this.configs.values()) this.addressAuthoritiesFor(cfg);
+    // The same for what ADR-0005 reads at use: a resident id source that cannot be built, or
+    // a logo that is not where the configuration says, stops the deployment starting.
+    for (const cfg of this.configs.values()) {
+      this.residentIdSourceFor(cfg);
+      this.idDocumentLogoFor(cfg);
+    }
     if (this.biometric) {
       this.log.log(`Biometric step-up: ${defaultCfg?.biometric.provider} authority configured.`);
     }
@@ -613,6 +633,55 @@ export class PlatformService implements OnModuleDestroy {
       this.addressAuthorityCache.set(cfg, built);
     }
     return built;
+  }
+
+  /**
+   * The system that assigns resident ids for a jurisdiction whose ids come from outside
+   * (ADR-0005 s.4), built once per config. Null where the jurisdiction mints its own.
+   */
+  private residentIdSourceCache = new WeakMap<CountryConfig, ResidentIdSource | null>();
+  private residentIdSourceFor(cfg: CountryConfig): ResidentIdSource | null {
+    if (!this.residentIdSourceCache.has(cfg)) {
+      const ext = cfg.residentIdSource.mode === 'external' ? cfg.residentIdSource.external : undefined;
+      this.residentIdSourceCache.set(cfg, ext ? buildResidentIdSource(ext) : null);
+    }
+    return this.residentIdSourceCache.get(cfg) ?? null;
+  }
+
+  /** What a jurisdiction declared its counter may capture (ADR-0005). */
+  capturePolicyFor(cfg: CountryConfig): CapturePolicy {
+    return {
+      attributes: cfg.enrolment.attributes as AttributeDeclaration[],
+      datasets: cfg.enrolment.datasets,
+      portrait: cfg.enrolment.portrait,
+      units: cfg.subnationalUnits.map((u) => ({ code: u.code, level: u.level })),
+    };
+  }
+  getCaptureStore(): CaptureStore {
+    return this.captureStore;
+  }
+
+  /**
+   * The logo a jurisdiction prints on its ID document, read once from beside its
+   * configuration. A file, not a URL: the document is rendered with no network access, and a
+   * logo fetched at print time would be a way to change what every printed card shows.
+   */
+  private idDocumentLogoCache = new WeakMap<CountryConfig, EmbeddedImage | null>();
+  idDocumentLogoFor(cfg: CountryConfig): EmbeddedImage | null {
+    if (!this.idDocumentLogoCache.has(cfg)) {
+      let logo: EmbeddedImage | null = null;
+      const file = cfg.idDocument.enabled ? cfg.idDocument.logo : undefined;
+      if (file) {
+        const mime = ID_DOCUMENT_LOGO_TYPES[extname(file).toLowerCase()];
+        if (!mime) throw new Error(`idDocument.logo "${file}" must be a .png, .jpg, .jpeg or .svg file`);
+        const dir = process.env.COUNTRY_CONFIG_DIR ?? join(process.cwd(), 'config/countries');
+        const bytes = readFileSync(isAbsolute(file) ? file : join(dir, file));
+        if (bytes.length > 512_000) throw new Error(`idDocument.logo "${file}" is larger than 512 kB`);
+        logo = { mime, data: bytes.toString('base64') };
+      }
+      this.idDocumentLogoCache.set(cfg, logo);
+    }
+    return this.idDocumentLogoCache.get(cfg) ?? null;
   }
 
   getResidency(): ResidencyService {

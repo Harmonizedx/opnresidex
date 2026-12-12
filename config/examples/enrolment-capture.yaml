@@ -1,0 +1,85 @@
+# Enrolment capture, the printed ID document and an outside resident id (ADR-0005).
+#
+# A template, not a jurisdiction: copy the blocks you need into your own file under
+# config/countries/. Every part is off unless declared, and a file that declares none of this
+# behaves exactly as before. Nothing captured here reaches the credential, a sign-in claim or
+# the statistics export.
+
+enrolment:
+  # Local fields the counter records. Each is stored under `key`, beside the resident's
+  # record and never on it.
+  attributes:
+    # A value must be the code of a declared subnational unit, here one of level `lga`.
+    - { key: lga, label: LGA, source: unit-list, level: lga, required: true }
+    - { key: ward, label: Ward, source: unit-list, level: ward }
+    # A value must be in the named list under `datasets`.
+    - { key: pollingUnit, label: Polling Unit, source: 'dataset:polling_units' }
+    - { key: occupation, label: Occupation, source: free-text, maxLength: 64 }
+  datasets:
+    polling_units: [PU-001, PU-002, PU-003]
+
+  portrait:
+    # none      a photograph is refused (the default).
+    # transient a photograph taken at the desk is matched against the identity source's
+    #           portrait by the biometric authority, then discarded. Needs `biometric`.
+    # stored    the photograph is kept and can be printed. Needs `legalBasisRef`.
+    mode: stored
+    maxBytes: 200000
+    # One of dataProtection.legalBases. Storing a photograph of every resident changes what
+    # a breach of this deployment exposes; this names the law it is kept under.
+    legalBasisRef: STATE-REGISTRATION-LAW-S9
+
+dataProtection:
+  legalBases:
+    - id: STATE-REGISTRATION-LAW-S9
+      name: Identity photograph for the residents' register
+      kind: legal_obligation
+      instrument: 'Residents Registration Law, s.9'
+      jurisdiction: XX-YY
+      effectiveFrom: '2026-01-01'
+
+# The printed document. Its QR is always the credential itself, so the paper verifies offline;
+# that is not configurable. Served as SVG by POST /residency/{residentId}/id-document.
+idDocument:
+  enabled: true
+  size: [350, 500]                 # CSS pixels at 96 per inch
+  logo: assets/state-logo.png      # .png, .jpg or .svg, relative to this directory, up to 512 kB
+  palette: { primary: '#006400', accent: '#FFD700' }
+  # Record fields (residentId, fullName, givenName, familyName, dateOfBirth, gender,
+  # subnationalUnit) and declared attribute keys, in printing order.
+  fields: [residentId, fullName, dateOfBirth, gender, subnationalUnit, lga, ward]
+  # What a field is called on the document, in the jurisdiction's own language.
+  labels: { fullName: Suna, dateOfBirth: Ranar haihuwa }
+  footer: ['This card is the property of the State Government']
+  showPortrait: true               # needs portrait.mode: stored
+
+# Where the resident id comes from. `generated` (the default) mints it here under the
+# `residentId` format. `external` asks the system that owns the number.
+residentIdSource:
+  mode: external
+  external:
+    adapter: GENERIC_HTTP          # or the code of an adapter installed with installResidentIdSource()
+    name: Payments Provider        # for the audit trail and the record of processing
+    baseUrl: https://ids.example.org
+    auth: { type: bearer, secretEnv: RESIDENT_ID_SOURCE_TOKEN }
+    # Fields about the person sent to that system. Empty by default: asking is a disclosure
+    # to a third party. A request template may not use a field this does not list.
+    send: [fullName, dateOfBirth]
+    request:
+      method: POST
+      path: /accounts
+      bodyTemplate:
+        unit: '{subnationalUnit}'
+        reference: '{requestRef}'
+        name: '{fullName}'
+        dateOfBirth: '{dateOfBirth}'
+      idPath: data.accountNumber
+
+# The id that system returns is held to this format and to uniqueness on the register. An id
+# that fails either is refused, and none is minted here in its place.
+residentId:
+  alphabet: numeric
+  groups: [10]
+  separator: ''
+  prefix: { mode: none }
+  checkDigit: { enabled: false }

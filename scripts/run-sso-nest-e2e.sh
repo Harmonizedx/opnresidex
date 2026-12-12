@@ -75,3 +75,5 @@ echo "== driving the real app: enrolment applications over HTTP (ADR-0021) =="
 node scripts/enrolment-application-nest-e2e.cjs
 echo "== driving the real app: a service's entry point, the face match, a service's bar (ADR-0019) =="
 node scripts/service-entry-nest-e2e.cjs
+echo "== driving the real app: enrolment capture over HTTP (ADR-0005) =="
+node scripts/enrolment-capture-nest-e2e.cjs

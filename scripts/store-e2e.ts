@@ -25,6 +25,7 @@ import {
   PrismaService,
   PrismaResidencyStore,
   PrismaRefusalStore,
+  PrismaCaptureStore,
   PrismaOidcStore,
   PrismaIdentityLinkStore,
   PrismaDeliveryStore,
@@ -258,6 +259,39 @@ async function main() {
   check('  an ordinary refusal cannot be completed', (await refusals.completeReferral(refusal.reference, '2026-05-03T00:00:00.000Z')) === null);
   const after = (await refusals.referralCounts()).find((c) => c.subnationalUnit === 'KT');
   check('the count now shows one completed of two', after?.referred === 2 && after.completed === 1);
+
+  console.log('\nan enrolment capture survives, merges, and is removed (ADR-0005):');
+  const captures = new PrismaCaptureStore(prisma);
+  await prisma.enrolmentCapture.deleteMany({});
+  check('a resident with no capture reads as none', (await captures.find('KT-CAP-1')) === null);
+  const portrait = {
+    mime: 'image/jpeg' as const,
+    data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(40_000, 9)]).toString('base64'),
+    legalBasisRef: 'KTSG-DPA-2026-014',
+    capturedAt: '2026-03-06T00:00:00.000Z',
+    capturedBy: 'operator:Desk-3',
+  };
+  const first = await captures.upsert('KT-CAP-1', { attributes: { ward: 'W1', occupation: 'Farmer' }, portrait }, 'operator:Desk-3', '2026-03-06T00:00:00.000Z');
+  check('attributes survive the JSON column', first.attributes.ward === 'W1' && first.attributes.occupation === 'Farmer');
+  const loaded = await captures.find('KT-CAP-1');
+  check('the photograph survives, byte for byte', loaded?.portrait?.data === portrait.data && loaded.portrait.mime === 'image/jpeg');
+  check('  with its legal basis, time and who captured it', loaded?.portrait?.legalBasisRef === 'KTSG-DPA-2026-014' && loaded.portrait.capturedAt === '2026-03-06T00:00:00.000Z' && loaded.portrait.capturedBy === 'operator:Desk-3');
+  const merged = await captures.upsert('KT-CAP-1', { attributes: { occupation: 'Trader' } }, 'operator:Desk-4', '2026-03-07T00:00:00.000Z');
+  check('a correction merges and leaves the rest', merged.attributes.occupation === 'Trader' && merged.attributes.ward === 'W1' && !!merged.portrait);
+  check('  and says who changed it last', merged.updatedBy === 'operator:Desk-4' && merged.updatedAt === '2026-03-07T00:00:00.000Z');
+  const [a, b] = await Promise.all([
+    captures.upsert('KT-CAP-1', { attributes: { lga: 'DR' } }, 'operator:A', '2026-03-08T00:00:00.000Z'),
+    captures.upsert('KT-CAP-1', { attributes: { pollingUnit: 'PU-002' } }, 'operator:B', '2026-03-08T00:00:01.000Z'),
+  ]);
+  const both = await captures.find('KT-CAP-1');
+  check('two corrections at once to different fields both land', !!a && !!b && both?.attributes.lga === 'DR' && both.attributes.pollingUnit === 'PU-002', JSON.stringify(both?.attributes));
+  check('one portrait is counted', (await captures.countPortraits()) === 1);
+  check('the portrait can be removed alone', (await captures.removePortrait('KT-CAP-1', 'operator:Desk-4', '2026-03-09T00:00:00.000Z')) === true);
+  const withoutPortrait = await captures.find('KT-CAP-1');
+  check('  leaving the attributes', withoutPortrait?.portrait === undefined && withoutPortrait?.attributes.ward === 'W1' && (await captures.countPortraits()) === 0);
+  check('  and removing it twice reports there was none', (await captures.removePortrait('KT-CAP-1', 'operator:Desk-4', '2026-03-09T00:00:00.000Z')) === false);
+  check('the whole capture is removed on erasure', (await captures.remove('KT-CAP-1')) === true && (await captures.find('KT-CAP-1')) === null);
+  check('  and removing nothing reports nothing', (await captures.remove('KT-CAP-1')) === false);
 
   console.log('\nOIDC provider state survives, including the consumed marker:');
   const now = new Date();

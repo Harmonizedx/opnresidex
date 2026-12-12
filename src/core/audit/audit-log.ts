@@ -45,6 +45,13 @@ export type AuditAction =
   | 'residency.provisional.expire'
   // A person reconsidered a refusal the software took. NDPA s.37 / GDPR Art.22.
   | 'residency.refusal.review'
+  // Enrolment capture (ADR-0005). A read is a disclosure of what the counter holds beside
+  // the record; a write names the fields changed and never their values; rendering the ID
+  // document reads both the record and the capture.
+  | 'enrolment.capture.read'
+  | 'enrolment.capture.write'
+  | 'enrolment.capture.portrait.remove'
+  | 'residency.id-document.render'
   // An applicant with no foundational identifier was referred (ADR-0016). No target: there
   // is no person record, and the reference is the applicant's, not the log's.
   | 'residency.refer'

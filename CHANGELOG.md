@@ -14,6 +14,38 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ### Added
 
+**Enrolment capture: local fields, a portrait, a printed ID document and an outside resident
+id (ADR-0005).** Four things a jurisdiction replacing an enrolment-desk system may declare.
+Each is off by default, and a deployment that declares none is unchanged. Nothing captured
+reaches a credential, a sign-in claim or the statistics export: it is stored in a table of
+its own, `EnrolmentCapture` (additive migration `enrolment_capture`).
+
+- **Local fields.** `enrolment.attributes` declares fields such as ward, polling unit and
+  occupation, each drawing its values from the declared units, a named list under
+  `enrolment.datasets`, or free text. `POST /residency/issue` accepts `attributes`;
+  `GET` and `PUT /residency/{residentId}/capture` read and correct them. An undeclared key is
+  refused.
+- **Portrait.** `enrolment.portrait.mode` is `none` (the default), `transient` (a photograph
+  taken at the desk is matched by the biometric authority and discarded) or `stored` (kept,
+  and printable). `stored` does not load without `legalBasisRef` naming a declared legal
+  basis. `DELETE /residency/{residentId}/capture/portrait` removes one.
+- **Printed ID document.** `idDocument` sets the size, palette, logo, fields, labels, title
+  and footer; `POST /residency/{residentId}/id-document` returns it as SVG. Its QR is the
+  credential itself, so the paper verifies offline as a wallet does.
+- **Resident id from an outside system.** `residentIdSource.mode: external` asks a configured
+  system for the id (`GENERIC_HTTP`, or an adapter installed with
+  `installResidentIdSource()`), sends it only the fields about the person listed under
+  `send`, and holds the answer to the `residentId` format and to uniqueness.
+
+Erasing a resident deletes their capture. Reading a capture and printing a document are
+recorded as disclosures and appear in the resident's access log. Adds four audit actions
+(`enrolment.capture.read`, `.write`, `.portrait.remove`, `residency.id-document.render`), the
+SDK methods `capture`, `updateCapture`, `removePortrait` and `idDocument`,
+`config/examples/enrolment-capture.yaml`, and `npm run smoke:enrolment-capture`. A reverse
+proxy must allow a larger request body on the two routes that carry a photograph; see
+`docs/DEPLOY.md`. Not built: a PDF renderer, and capture from the self-service channel or an
+application.
+
 **A referral for an applicant with no foundational identifier (ADR-0016).** Such a person
 cannot be enrolled, and until now left with nothing. `POST /residency/referrals` (registrar)
 records that they came, as a refusal with reason `NO_FOUNDATIONAL_IDENTITY`, and returns a

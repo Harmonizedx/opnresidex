@@ -5,12 +5,46 @@ import { AddressCheckDto, ResidenceAddressDto } from '../../common/dto/address-c
 import { IsStringRecord } from '../../common/dto/is-string-record.validator';
 import { ApplicantBinding } from '../../core/proofing/binding';
 import { RESIDENCE_MODES, ResidenceEvidence, ResidenceMode } from '../../core/proofing/residence';
+import { PORTRAIT_MIME_TYPES, PortraitMime } from '../../core/enrolment/capture';
 import {
   DELIVERY_CHANNELS,
   DELIVERY_STATUSES,
   DeliveryChannel,
   DeliveryStatus,
 } from '../../core/credentials/delivery';
+
+/** A photograph as a request carries it. The engine checks the bytes are what `mime` says. */
+export class PortraitDto {
+  @IsIn(PORTRAIT_MIME_TYPES as readonly string[])
+  mime!: PortraitMime;
+
+  // Base64. The length cap is the largest `portrait.maxBytes` a configuration may declare,
+  // encoded; the jurisdiction's own limit is applied by the engine.
+  @IsString()
+  @MaxLength(2_800_000)
+  @Matches(/^[A-Za-z0-9+/]+={0,2}$/, { message: 'portrait.data must be base64' })
+  data!: string;
+}
+
+/** Request body for `PUT /residency/{residentId}/capture`. Either part may be absent. */
+export class CaptureDto {
+  @IsOptional()
+  @IsStringRecord({ maxKeys: 64 })
+  attributes?: Record<string, string>;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PortraitDto)
+  portrait?: PortraitDto;
+}
+
+/** Request body for `POST /residency/{residentId}/id-document`. */
+export class IdDocumentDto {
+  /** The resident's credential, as issued. It is what the document's QR carries. */
+  @IsString()
+  @MaxLength(16384)
+  credential!: string;
+}
 
 /**
  * Request body for `POST /residency/issue`.
@@ -92,6 +126,21 @@ export class IssueDto {
   @ValidateNested()
   @Type(() => AddressCheckDto)
   addressVerification?: AddressCheckDto;
+
+  /**
+   * Local fields the jurisdiction declared under `enrolment.attributes` (ADR-0005). Shape
+   * only here; the engine holds each value to its declaration and refuses an undeclared key.
+   * Stored beside the record, never on it, and never in the credential.
+   */
+  @IsOptional()
+  @IsStringRecord({ maxKeys: 64 })
+  attributes?: Record<string, string>;
+
+  /** A photograph taken at the desk, where `enrolment.portrait.mode` accepts one. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PortraitDto)
+  portrait?: PortraitDto;
 
   /**
    * The reference of an earlier referral for this person (ADR-0016). The residence evidence

@@ -1,6 +1,7 @@
 # 5. Enrolment capture is a bounded, jurisdiction-declared layer; the credential stays minimal
 
-- Status: Proposed
+- Status: Accepted (2026-12-13) — all four parts are built, off by default; the printed
+  document is SVG and not PDF, for the reason in "As built"
 - Date: 2026-08-03
 - Relates to: [ADR-0004](0004-one-deployment-one-jurisdiction.md)
 
@@ -161,6 +162,64 @@ The YAML above is **specified here, not yet implemented**. Adding these keys to
 validates and does nothing — worse than an unsupported feature, because it looks supported.
 The schema lands in the same change as the migration that gives it somewhere to write.
 
+## As built
+
+On 2026-12-13. The sections above are kept as written; this is what exists.
+
+**1. Declared attributes.** `enrolment.attributes`, with `source: unit-list | free-text |
+dataset:<name>`, `required`, `maxLength`, and `level` to restrict a unit-list to one level of
+unit. Datasets are lists declared under `enrolment.datasets`, in the same file. Storage is a
+table of its own, `EnrolmentCapture`, keyed by resident id, and not an `attributes` column on
+`Resident`: the record that issuance, sign-in and the statistics export read has no field for
+a capture, so "can a declared attribute reach a credential?" is answered by the compiler.
+Accepted at enrolment on `POST /residency/issue` and corrected on
+`PUT /residency/{residentId}/capture`. An undeclared key, or a key named for a field of the
+verified record, is refused.
+
+**2. The portrait.** `enrolment.portrait.mode: none | transient | stored`.
+- `stored` requires `legalBasisRef`, which must be one of `dataProtection.legalBases`; the
+  configuration does not load otherwise. The reference is kept on the row beside the
+  photograph.
+- `transient` puts the photograph to the biometric authority, by foundational identifier,
+  through the port's `matchIdentity` (added for ADR-0019), and drops it. A match is offered to
+  the engine as a `face_match` binding where the officer attested none, and counts only where
+  the jurisdiction accepts that method. Liveness is recorded and not required at an attended
+  desk. It does not load without a biometric authority that can be asked about an identity.
+- JPEG and PNG only, checked by their bytes, up to `maxBytes`. The two routes that carry a
+  photograph get a request-body allowance sized from the configuration; no other route does.
+
+**3. The printed document.** `idDocument`, served by
+`POST /residency/{residentId}/id-document`. Its QR is the credential, as decided. Two things
+differ from the text above:
+- **It is SVG, not PDF.** A PDF set in the standard PDF fonts cannot print a name outside
+  Latin-1, which includes the hooked letters Hausa names use, without embedding a font, and no
+  font ships. SVG prints from any browser or card workflow in whatever font the printing
+  machine has, the QR is vector, and no dependency is added. A PDF renderer remains possible
+  for a deployment that supplies a font.
+- **The caller supplies the credential.** The register keeps none; it is returned once, at
+  issuance. The route verifies it and checks it is this resident's before drawing anything.
+Also configurable beyond the sketch above: `labels`, so a field is named in the
+jurisdiction's own language, `title`, and `showPortrait`.
+
+**4. An externally assigned identifier.** `residentIdSource.mode: external`, with
+`GENERIC_HTTP`, `MOCK` (refused in production) and `installResidentIdSource()` for an adapter
+of a deployment's own. No adapter for a named system ships: the core names none (ADR-0024).
+One thing this ADR did not say: asking another system for a number is a disclosure. The
+request carries the unit and a random reference, and only those fields about the person
+listed under `external.send`, which is empty by default. An id that fails the configured
+format or is already on the register is refused, and none is minted here in its place.
+
+**Privacy.** Erasing a resident deletes their capture. A read of a capture and a printed
+document are disclosures, so both appear in the resident's own access log. The generated
+record of processing lists the capture as its own activity and the id source as a recipient.
+
+**Still true from "Consequences".** Field declarations are unversioned. A read returns only
+what the jurisdiction declares today; a stored value under a key it has stopped declaring
+stays in the table until the record is erased.
+
+**Not built.** Capture from the self-service channel or an enrolment application: only an
+officer at a desk supplies it. A PDF renderer.
+
 ## How this will be verified
 
 - A config declaring `enrolment.attributes` cannot cause any declared key to appear in an
@@ -172,3 +231,8 @@ The schema lands in the same change as the migration that gives it somewhere to 
   with no network access.
 - `residentIdSource.mode: external` yields an ID that passes the store's uniqueness constraint
   and the configured format's validator.
+
+`npm run smoke:enrolment-capture` asserts each of these. The QR is checked without a camera:
+the payload the renderer drew is the credential and verifies offline, and the symbol in the
+document is the symbol of that payload. `scripts/enrolment-capture-nest-e2e.cjs` drives the
+routes through the real application on PostgreSQL.

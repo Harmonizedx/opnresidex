@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { readFileSync, readdirSync } from 'node:fs';
+import { ID_DOCUMENT_RECORD_FIELDS } from '../enrolment/id-document';
+import { RESIDENT_ID_SOURCE_FIELDS, knownResidentIdSources } from '../residency/resident-id-source';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
@@ -1376,6 +1378,41 @@ const applicationsSchema = z.object({
   maxOpen: z.number().int().min(1).max(10_000_000).default(50_000),
 });
 
+/**
+ * Enrolment capture: what a jurisdiction's counter records beside the credential (ADR-0005).
+ *
+ * Every part is off until declared. None of it reaches a credential, the statistics export
+ * or a relying party: it is stored apart from the record those are built from.
+ */
+const captureAttributeSchema = z.object({
+  /** The field code. Stored and printed under it, so it is an identifier, not free text. */
+  key: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/, 'an attribute key is 1-32 characters of [A-Za-z0-9_], starting with a letter'),
+  label: z.string().min(1).max(64),
+  /**
+   * Where permitted values come from: `unit-list` (a declared subnational unit code),
+   * `free-text`, or `dataset:<name>` (a list declared under `enrolment.datasets`).
+   */
+  source: z.string().regex(/^(unit-list|free-text|dataset:[A-Za-z][A-Za-z0-9_]{0,63})$/, 'source is unit-list, free-text or dataset:<name>'),
+  /** Enforced when a person is enrolled at a desk. */
+  required: z.boolean().default(false),
+  /** For `free-text`. */
+  maxLength: z.number().int().positive().max(512).optional(),
+  /** For `unit-list`: accept only units of this level. */
+  level: z.string().optional(),
+});
+
+const portraitSchema = z.object({
+  /**
+   * `none`: a photograph is refused, and one returned by an identity source is dropped.
+   * `transient`: a photograph taken at the desk is used for a face match and discarded.
+   * `stored`: it is kept, and can be printed. Needs `legalBasisRef`.
+   */
+  mode: z.enum(['none', 'transient', 'stored']).default('none'),
+  maxBytes: z.number().int().positive().max(2_000_000).default(200_000),
+  /** The legal basis a stored photograph is kept under. One of `dataProtection.legalBases`. */
+  legalBasisRef: z.string().min(1).optional(),
+});
+
 const enrolmentSchema = z.object({
   selfService: selfEnrolmentSchema.prefault({}),
   applications: applicationsSchema.prefault({}),
@@ -1386,7 +1423,87 @@ const enrolmentSchema = z.object({
    * jurisdiction knows it, so it is free text, like the appeal path.
    */
   deskPath: z.string().min(1).optional(),
+  attributes: z.array(captureAttributeSchema).max(64).default([]),
+  /** Named value lists for `dataset:<name>` attributes. */
+  datasets: z.record(z.string(), z.array(z.string().min(1).max(128)).max(50_000)).default({}),
+  portrait: portraitSchema.prefault({}),
 });
+
+/**
+ * The printed ID document (ADR-0005 s.3). Off by default.
+ *
+ * Everything about how it looks is here. What its QR carries is not configurable: it is the
+ * credential, so the paper verifies offline exactly as a wallet does.
+ */
+const idDocumentSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Width and height in CSS pixels at 96 per inch. */
+  size: z.tuple([z.number().positive().max(4000), z.number().positive().max(4000)]).default([350, 500]),
+  /** A PNG, JPEG or SVG file, relative to the directory the configuration is read from. */
+  logo: z.string().optional(),
+  palette: z
+    .object({
+      primary: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'a colour is #RRGGBB').default('#1F3A5F'),
+      accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'a colour is #RRGGBB').default('#C9A227'),
+    })
+    .prefault({}),
+  /** Record fields and declared attribute keys, in printing order. */
+  fields: z.array(z.string()).max(24).default(['residentId', 'fullName', 'dateOfBirth', 'gender', 'subnationalUnit']),
+  /** What a field is called on the document, in the jurisdiction's own language. */
+  labels: z.record(z.string(), z.string().min(1).max(64)).default({}),
+  /** The heading. Absent, the credential issuer's name. */
+  title: z.string().min(1).max(96).optional(),
+  footer: z.array(z.string().max(160)).max(4).default([]),
+  /** Print the stored portrait. Needs `enrolment.portrait.mode: stored`. */
+  showPortrait: z.boolean().default(false),
+});
+
+/**
+ * Where the resident id comes from (ADR-0005 s.4). `generated` mints it here, under the
+ * `residentId` format. `external` asks the system that owns the number, and holds the answer
+ * to the same format and to uniqueness on this register.
+ */
+const residentIdSourceSchema = z.object({
+  mode: z.enum(['generated', 'external']).default('generated'),
+  external: z
+    .object({
+      /** `MOCK`, `GENERIC_HTTP`, or the code of an installed adapter. */
+      adapter: z.string().min(1),
+      /** The assigning system's name, for the audit trail and the record of processing. */
+      name: z.string().min(1).optional(),
+      /**
+       * Which fields about the person are sent to it. Empty by default: asking is a
+       * disclosure to a third party, and nothing about the person goes unless listed.
+       */
+      send: z.array(z.enum(RESIDENT_ID_SOURCE_FIELDS)).default([]),
+      baseUrl: z.string().optional(),
+      timeoutMs: z.number().int().positive().optional(),
+      auth: z
+        .object({
+          type: z.enum(['none', 'apiKey', 'bearer', 'basic']).default('none'),
+          headerName: z.string().optional(),
+          secretEnv: z.string().optional(),
+          usernameEnv: z.string().optional(),
+        })
+        .optional(),
+      request: z
+        .object({
+          method: z.enum(['POST', 'GET']).default('POST'),
+          path: z.string().default(''),
+          bodyTemplate: z.record(z.string(), z.string()).optional(),
+          headers: z.record(z.string(), z.string()).optional(),
+          /** Dot-path to the assigned id in the response. */
+          idPath: z.string().min(1),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+export type EnrolmentCaptureAttribute = z.infer<typeof captureAttributeSchema>;
+export type PortraitConfig = z.infer<typeof portraitSchema>;
+export type IdDocumentConfig = z.infer<typeof idDocumentSchema>;
+export type ResidentIdSourceSettings = z.infer<typeof residentIdSourceSchema>;
 
 export type SelfEnrolmentConfig = z.infer<typeof selfEnrolmentSchema>;
 export type ApplicationsConfig = z.infer<typeof applicationsSchema>;
@@ -1428,6 +1545,10 @@ const countryConfigSchema = z
   selfService: selfServiceSchema.prefault({}),
   // How a person may enrol with no operator. Off by default; see selfEnrolmentSchema.
   enrolment: enrolmentSchema.prefault({}),
+  // The printed ID document, and where the resident id comes from. Both default to today's
+  // behaviour: nothing is printed, and the id is minted here (ADR-0005).
+  idDocument: idDocumentSchema.prefault({}),
+  residentIdSource: residentIdSourceSchema.prefault({}),
   // Who is accountable for the personal data, and under what law (ORCS §9).
   dataProtection: dataProtectionSchema.prefault({}),
   subnationalUnits: z.array(subnationalUnitSchema).default([]),
@@ -1673,6 +1794,137 @@ const countryConfigSchema = z
             'code. This source is one the applicant signs in at, and enrolling through it from ' +
             'a service\'s sign-in page is not built.',
         });
+      }
+    }
+    // Enrolment capture (ADR-0005). Each of these is a configuration that would otherwise
+    // load and then do nothing, or do something the jurisdiction did not declare.
+    const attributeKeys = new Set<string>();
+    v.enrolment.attributes.forEach((a, i) => {
+      const at = ['enrolment', 'attributes', i];
+      if (attributeKeys.has(a.key)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...at, 'key'], message: `attribute "${a.key}" is declared twice` });
+      }
+      attributeKeys.add(a.key);
+      if ((ID_DOCUMENT_RECORD_FIELDS as readonly string[]).includes(a.key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'key'],
+          message:
+            `"${a.key}" is a field of the resident's record and cannot be declared as a local ` +
+            'attribute: a second value under the same name would be printed in place of the verified one.',
+        });
+      }
+      if (a.source.startsWith('dataset:') && !(a.source.slice('dataset:'.length) in v.enrolment.datasets)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'source'],
+          message: `${a.source} names a dataset that enrolment.datasets does not declare, so no value could ever be accepted.`,
+        });
+      }
+      if (a.source === 'unit-list' && v.subnationalUnits.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'source'],
+          message: 'a unit-list attribute needs subnationalUnits to be declared: there is no list to choose from.',
+        });
+      }
+    });
+    const portrait = v.enrolment.portrait;
+    if (portrait.mode === 'stored') {
+      if (!portrait.legalBasisRef) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['enrolment', 'portrait', 'legalBasisRef'],
+          message:
+            'enrolment.portrait.mode: stored keeps a photograph of every resident, which changes what a ' +
+            'breach of this deployment exposes. It requires legalBasisRef, naming the law it is kept under. ' +
+            'A jurisdiction that needs a photograph only to match a face uses mode: transient.',
+        });
+      } else if (!declared.has(portrait.legalBasisRef)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['enrolment', 'portrait', 'legalBasisRef'],
+          message:
+            `enrolment.portrait.legalBasisRef "${portrait.legalBasisRef}" is not declared in ` +
+            'dataProtection.legalBases. Every legalBasisReference must resolve through the registry (ORCS §9).',
+        });
+      }
+    }
+    if (portrait.mode === 'transient' && v.biometric.provider === 'NONE') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['enrolment', 'portrait', 'mode'],
+        message:
+          'enrolment.portrait.mode: transient takes a photograph to match a face and then discards it, ' +
+          'and biometric.provider is NONE: with no authority to match against, the photograph would be ' +
+          'taken and thrown away. Configure a biometric authority, or leave the mode at none.',
+      });
+    }
+    if (portrait.mode === 'transient' && v.biometric.provider === 'GENERIC_HTTP' && !v.biometric.request?.identity) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['enrolment', 'portrait', 'mode'],
+        message:
+          'enrolment.portrait.mode: transient needs biometric.request.identity: a person being enrolled ' +
+          'has no residentId yet, so the authority must be asked about the foundational identifier.',
+      });
+    }
+    v.idDocument.fields.forEach((f, i) => {
+      if (!(ID_DOCUMENT_RECORD_FIELDS as readonly string[]).includes(f) && !attributeKeys.has(f)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['idDocument', 'fields', i],
+          message:
+            `idDocument.fields names "${f}", which is neither a field of the resident's record ` +
+            `(${ID_DOCUMENT_RECORD_FIELDS.join(', ')}) nor an attribute declared under enrolment.attributes.`,
+        });
+      }
+    });
+    if (v.idDocument.showPortrait && portrait.mode !== 'stored') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idDocument', 'showPortrait'],
+        message: 'idDocument.showPortrait needs enrolment.portrait.mode: stored: no photograph is kept to print.',
+      });
+    }
+    const idSource = v.residentIdSource;
+    if (idSource.mode === 'external') {
+      const at = ['residentIdSource', 'external'];
+      const ext = idSource.external;
+      if (!ext) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: at, message: 'residentIdSource.mode: external needs an external block naming the adapter.' });
+      } else {
+        if (!knownResidentIdSources().includes(ext.adapter)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [...at, 'adapter'],
+            message:
+              `residentIdSource.external.adapter "${ext.adapter}" is not installed. Known: ` +
+              `${knownResidentIdSources().join(', ')}. An adapter for a particular system is installed ` +
+              'with installResidentIdSource() before configuration is read.',
+          });
+        }
+        if (ext.adapter === 'GENERIC_HTTP' && (!ext.baseUrl || !ext.request)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: at,
+            message: 'residentIdSource GENERIC_HTTP needs baseUrl and a request block with idPath.',
+          });
+        }
+        // A template may not send what `send` does not list. The adapter would blank it
+        // anyway; refusing here tells the jurisdiction its request is not the one it wrote.
+        const templates = [ext.request?.path ?? '', ...Object.values(ext.request?.bodyTemplate ?? {})];
+        for (const field of RESIDENT_ID_SOURCE_FIELDS) {
+          if (!ext.send.includes(field) && templates.some((t) => t.includes(`{${field}}`))) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [...at, 'send'],
+              message:
+                `the request uses {${field}} and residentIdSource.external.send does not list it. ` +
+                'Sending a field about a person to the assigning system is a disclosure the jurisdiction declares.',
+            });
+          }
+        }
       }
     }
     // Address authorities and corroboration (ADR-0022). Each of these is a configuration

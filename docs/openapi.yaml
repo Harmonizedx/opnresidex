@@ -1055,6 +1055,148 @@ paths:
         '401': { description: Operator authentication required }
         '403': { description: The operator lacks the `revoker` role }
         '404': { description: Unknown residentId }
+  /residency/{residentId}/capture:
+    parameters:
+      - name: residentId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [residency]
+      summary: What the enrolment counter holds for a resident beside the record
+      description: >-
+        The local fields the jurisdiction declared under `enrolment.attributes`, and the
+        portrait where `enrolment.portrait.mode` is `stored`. None of it is on the resident's
+        record, in the credential, in a sign-in claim or in the statistics export: it is kept
+        in storage of its own.
+
+
+        Only what the jurisdiction declares today is returned. A field it has since stopped
+        declaring, or a portrait kept under a mode it has since left, is not shown. The read
+        is recorded as a disclosure and appears in the resident's own access log. Requires the
+        `registrar` role.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      responses:
+        '200':
+          description: The capture. Empty for a resident with none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrolmentCapture'
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: Unknown residentId }
+    put:
+      tags: [residency]
+      summary: Correct or add to a resident's capture
+      description: >-
+        Attributes are merged: a field not named is left as it was, and a required attribute
+        is not required again. A portrait replaces the one held, and is accepted only where
+        the jurisdiction's mode is `stored`. Each value is held to its declaration. The audit
+        entry names the fields changed and never their values. Requires the `registrar` role.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrolmentCaptureRequest'
+      responses:
+        '200':
+          description: The capture after the change. The portrait is summarised, not returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [residentId, attributes, portrait, updatedAt]
+                properties:
+                  residentId: { type: string }
+                  attributes:
+                    type: object
+                    additionalProperties: { type: string }
+                  portrait:
+                    type: [object, 'null']
+                    properties:
+                      mime: { type: string }
+                      capturedAt: { type: string, format: date-time }
+                  updatedAt: { type: [string, 'null'], format: date-time }
+        '400':
+          description: >-
+            An undeclared property, or the engine refused the capture: `error` is one of
+            `ENROLMENT_ATTRIBUTES_NOT_DECLARED`, `ENROLMENT_ATTRIBUTE_UNDECLARED`,
+            `ENROLMENT_ATTRIBUTE_INVALID`, `PORTRAIT_NOT_ACCEPTED`, `PORTRAIT_NOT_STORED`,
+            `PORTRAIT_TOO_LARGE` or `PORTRAIT_INVALID`, with `field` naming the attribute.
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: Unknown residentId }
+        '413': { description: The request is larger than the jurisdiction's portrait limit allows }
+  /residency/{residentId}/capture/portrait:
+    delete:
+      tags: [residency]
+      summary: Remove a resident's stored portrait
+      description: Removes the photograph and keeps the rest of the capture. Requires the `registrar` role.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - name: residentId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [residentId, removed]
+                properties:
+                  residentId: { type: string }
+                  removed: { type: boolean }
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: Unknown residentId, or no portrait is stored for this resident }
+  /residency/{residentId}/id-document:
+    post:
+      tags: [residency]
+      summary: The printed ID document for a resident, as SVG
+      description: >-
+        Rendered from the jurisdiction's `idDocument` configuration: size, palette, logo,
+        fields, labels and footer. The QR on it is the credential itself (or its pointer form
+        when the credential is too large for one code), never a block of the person's fields
+        beside a link, so the paper verifies offline by the same mechanism a wallet does.
+
+
+        The caller supplies the credential, because the register does not keep one. It is
+        verified, and must be this resident's, before anything is drawn. Requires the
+        `registrar` role. Answers 404 where the jurisdiction has not enabled the document.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - name: residentId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credential]
+              properties:
+                credential: { type: string, maxLength: 16384, description: 'The resident''s credential (VC-JWT), as issued.' }
+      responses:
+        '200':
+          description: The document
+          content:
+            image/svg+xml:
+              schema: { type: string }
+        '400':
+          description: >-
+            `CREDENTIAL_NOT_VALID` (it does not verify; `reason` says why) or
+            `CREDENTIAL_NOT_THIS_RESIDENT`.
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: Unknown residentId, or no ID document is configured for the jurisdiction }
   /residency/referrals:
     post:
       tags: [residency]
@@ -4439,6 +4581,16 @@ components:
             is kept; anything else passes validation and is silently discarded. Stored as a
             hash for USSD matching, and as ciphertext only under `contactDirectory.mode:
             encrypted`. Never written to the credential, the audit log or any response.
+        attributes:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            Local fields the jurisdiction declared under `enrolment.attributes`, by key. Each
+            value is held to its declaration, a required one must be present, and an
+            undeclared key is refused (400, before anything is verified or issued). Stored
+            beside the record, never on it, and never in the credential.
+        portrait:
+          $ref: '#/components/schemas/Portrait'
         referralReference:
           type: string
           pattern: '^REF(-[0-9A-HJKMNP-TV-Z]{4}){5}$'
@@ -4450,6 +4602,41 @@ components:
             no open referral returns `rejected` with `REFERRAL_NOT_FOUND` or
             `REFERRAL_ALREADY_COMPLETED`, and no refusal is recorded for it.
         offline: { type: boolean }
+    Portrait:
+      type: object
+      description: >-
+        A photograph taken at the desk. Accepted only where `enrolment.portrait.mode` is
+        `transient` (matched and discarded) or `stored` (kept, under the declared legal
+        basis). The bytes must be the image type stated.
+      required: [mime, data]
+      properties:
+        mime: { type: string, enum: [image/jpeg, image/png] }
+        data: { type: string, description: Base64., maxLength: 2800000 }
+    EnrolmentCaptureRequest:
+      type: object
+      properties:
+        attributes:
+          type: object
+          additionalProperties: { type: string }
+        portrait:
+          $ref: '#/components/schemas/Portrait'
+    EnrolmentCapture:
+      type: object
+      required: [residentId, attributes, portrait, updatedAt]
+      properties:
+        residentId: { type: string }
+        attributes:
+          type: object
+          additionalProperties: { type: string }
+        portrait:
+          type: [object, 'null']
+          properties:
+            mime: { type: string, enum: [image/jpeg, image/png] }
+            data: { type: string, description: Base64. }
+            legalBasisRef: { type: string, description: The legal basis in force when it was stored. }
+            capturedAt: { type: string, format: date-time }
+            capturedBy: { type: string }
+        updatedAt: { type: [string, 'null'], format: date-time }
     ReferralRequest:
       type: object
       description: >-

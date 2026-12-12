@@ -47,6 +47,35 @@ Both routes require an authenticated operator (`registrar`; `admin` satisfies it
 - `GET /residency/refusals/{reference}` — why an application was refused, by whom, and how to
   appeal. Looked up by the applicant's reference, never by name or number, so refusals cannot
   be enumerated. **Requires an operator** (`registrar`).
+- `GET /residency/{residentId}/capture` — what the enrolment counter holds for a resident
+  beside the record ([ADR-0005](adr/0005-enrolment-capture-layer.md)): the local fields
+  declared under `enrolment.attributes`, and the portrait where `enrolment.portrait.mode` is
+  `stored`. Only what the jurisdiction declares today is returned. Recorded as a disclosure,
+  so it appears in the resident's access log. **Requires an operator** (`registrar`).
+- `PUT /residency/{residentId}/capture` `{ attributes?, portrait? }` — correct or add to it.
+  Attributes are merged; a portrait `{ mime, data }` (JPEG or PNG, base64) replaces the one
+  held and is accepted only under `stored`. An undeclared key, a value outside its
+  declaration or an image that is not what it says is a 400 naming the reason and the field.
+  **Requires an operator** (`registrar`).
+- `DELETE /residency/{residentId}/capture/portrait` — remove the stored portrait and keep the
+  rest. **Requires an operator** (`registrar`).
+- `POST /residency/{residentId}/id-document` `{ credential }` — the printed ID document, as
+  SVG, laid out from `idDocument`. The caller supplies the credential because the register
+  keeps none; it is verified and must be this resident's. The QR on the document is that
+  credential, so the paper verifies offline exactly as a wallet does. 404 where the
+  jurisdiction has not enabled the document. **Requires an operator** (`registrar`).
+
+  `POST /residency/issue` accepts the same `attributes` and `portrait` at enrolment. They are
+  held to the declarations before anything is verified, a `required` attribute must be
+  present, and they are stored only once a credential is issued. Under
+  `enrolment.portrait.mode: transient` the photograph is not stored: it is put to the
+  biometric authority against the portrait the identity source holds, and a match is offered
+  as a `face_match` binding where the request carries none and the jurisdiction accepts that
+  method. Where
+  `residentIdSource.mode` is `external`, the resident id is asked of the configured system,
+  held to the `residentId` format and to uniqueness, and never minted locally in its place:
+  `rejected` with `RESIDENT_ID_SOURCE_UNAVAILABLE`, `RESIDENT_ID_SOURCE_INVALID_ID` or
+  `RESIDENT_ID_SOURCE_DUPLICATE_ID` means try again, and is not recorded as a refusal.
 - `POST /residency/referrals` `{ countryCode, subnationalUnit, residenceEvidence?, address?,
   residenceSince?, intentToReside?, residenceMode? }` — refer an applicant who has **no
   foundational identifier**. They cannot be enrolled, so this records that they came: a

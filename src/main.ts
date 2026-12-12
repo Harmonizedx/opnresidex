@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import type Provider from 'oidc-provider' with { 'resolution-mode': 'import' };
 import { AppModule } from './app.module';
 import { securityHeaders } from './platform/security-headers';
+import { portraitBodyParser } from './platform/portrait-body';
+import { PlatformService } from './platform/platform.service';
 import { trustedProxyHops } from './common/caller-throttler.guard';
 import { OIDC_PROVIDER } from './sso/oidc.module';
 import { createRootLogger } from './observability/logging';
@@ -35,6 +37,11 @@ async function bootstrap() {
   // deployment rather than guessed: blanket trust would let any caller forge the address a
   // rate limit counts against (ADR-0013). 0 means this service is exposed directly.
   app.set('trust proxy', trustedProxyHops());
+
+  // A photograph does not fit the default body limit. Mounted ahead of the general parser,
+  // for two routes, and inert unless a jurisdiction accepts one. See portrait-body.ts.
+  const platform = app.get(PlatformService);
+  app.use(portraitBodyParser(() => platform.listConfigs()));
 
   // Body parsing: JSON for the residency API, urlencoded for the OIDC interaction forms.
   app.use(json());

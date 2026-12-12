@@ -9,7 +9,7 @@ every one of them; these are the tracked, citable copies.
 | [0002](0002-hexagonal-modular-architecture.md) | Hexagonal, modular architecture: bounded contexts in a framework-agnostic core, with ports and adapters around it | Accepted |
 | [0003](0003-orcs-normative-orra-advisory.md) | ORCS is normative, ORRA is advisory — disposition of the v7 consolidated spec | Accepted |
 | [0004](0004-one-deployment-one-jurisdiction.md) | One deployment, one jurisdiction: multiplicity lives in the ecosystem, `subjectRef @unique` stays | Accepted |
-| [0005](0005-enrolment-capture-layer.md) | Enrolment capture is a bounded, jurisdiction-declared layer; the credential stays minimal | Proposed |
+| [0005](0005-enrolment-capture-layer.md) | Enrolment capture is a bounded, jurisdiction-declared layer; the credential stays minimal. Built: declared local fields, the three portrait modes, a printed ID document whose QR is the credential (SVG, not PDF), and a resident id from an outside system | Accepted |
 | [0006](0006-additive-migration-resident-facade.md) | Additive migration: `Resident` stays the write-through facade while ORCS entities are extracted | Accepted |
 | [0007](0007-residency-status-is-lifecycle.md) | Residency status is lifecycle, not multiplicity: a record carries `status` and validity, records type and purpose, and never reads either. Permanent until ended | Accepted |
 | [0008](0008-assurance-registry-maps-existing-vocabularies.md) | The Assurance Registry is a closed vocabulary; ORCS §8 dimensions derive from the existing `RAL*` and `BindingMethod` rather than replacing them | Accepted |

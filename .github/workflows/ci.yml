@@ -266,6 +266,12 @@ jobs:
       - name: Referral without a foundational identifier
         run: npm run smoke:referral
 
+      # What a counter captures beside the credential must never reach it. This asserts that
+      # against issued credentials in both formats and against the statistics projection,
+      # and that a printed document's QR is the credential and verifies offline (ADR-0005).
+      - name: Enrolment capture stays beside the credential
+        run: npm run smoke:enrolment-capture
+
       # The four suites below existed and passed, but ran only under `npm test` -- no CI step
       # referenced them, so nothing gated them on a pull request. That is 136 assertions of
       # coverage the build was not enforcing, on the two areas least able to afford it:
