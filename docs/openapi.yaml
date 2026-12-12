@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OpnResidex API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     Open-source subnational trust infrastructure for verified, purpose-scoped jurisdictional
     relationships between residents and their jurisdictions, giving them inclusive,
@@ -739,9 +739,14 @@ paths:
     get:
       tags: [residency]
       summary: Look up non-sensitive residency status
+      description: >-
+        Any authenticated operator may read a status. The route is not public: a 200 against
+        a 404 would tell any caller whether a person is registered, and where.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
       parameters:
         - $ref: '#/components/parameters/ResidentId'
       responses:
+        '401': { description: Missing or invalid operator credential }
         '200':
           description: Residency status
           content:
@@ -1312,9 +1317,11 @@ paths:
 
         Open, to match `GET /residency/{residentId}`, which already returns `assuranceLevel`
         for the same identifier; this adds only the public governance behind that value.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
       parameters:
         - $ref: '#/components/parameters/ResidentId'
       responses:
+        '401': { description: Missing or invalid operator credential }
         '200':
           description: The resolved assurance
           content:

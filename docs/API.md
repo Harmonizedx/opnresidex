@@ -26,7 +26,9 @@ Both routes require an authenticated operator (`registrar`; `admin` satisfies it
 - `GET /residency/{residentId}` — non-sensitive registration details: `residentId`,
   `countryCode`, `subnationalUnit`, `assuranceLevel`, `provisional`, `createdAt`. These are
   registration facts and do not change; this does **not** report credential revocation, so call
-  `POST /residency/verify` to check a credential is live.
+  `POST /residency/verify` to check a credential is live. **Requires an operator credential**
+  (any role): a 200 against a 404 would otherwise tell any caller whether a person is
+  registered, and where.
 - `GET /residency/{residentId}/relationship` — what the relationship states about itself:
   `status`, validity, policy version, evidence references, assurance profile,
   issuer and decision provenance. **This is the one that can change** — it is how you tell
