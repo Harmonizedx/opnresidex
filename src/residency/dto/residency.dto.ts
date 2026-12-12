@@ -93,6 +93,15 @@ export class IssueDto {
   @Type(() => AddressCheckDto)
   addressVerification?: AddressCheckDto;
 
+  /**
+   * The reference of an earlier referral for this person (ADR-0016). The residence evidence
+   * kept from that visit is counted beside whatever this request carries.
+   */
+  @IsOptional()
+  @IsString()
+  @Matches(/^REF(-[0-9A-HJKMNP-TV-Z]{4}){5}$/, { message: 'referralReference must be a refusal reference' })
+  referralReference?: string;
+
   @IsOptional()
   @IsString()
   @Matches(/^\+?[0-9]{6,20}$/, { message: 'phone must be digits, optionally +-prefixed' })
@@ -101,6 +110,46 @@ export class IssueDto {
   @IsOptional()
   @IsBoolean()
   offline?: boolean;
+}
+
+/**
+ * Request body for `POST /residency/referrals`: an applicant with no foundational identifier.
+ *
+ * Deliberately has no `identifiers`, no name and no contact field. The register cannot verify
+ * this person, so it keeps nothing that says who they are: the unit, and the residence
+ * evidence they brought, held against the reference they are handed.
+ */
+export class ReferDto {
+  @IsString()
+  @Matches(/^[A-Za-z]{2}$/, { message: 'countryCode must be a 2-letter code' })
+  countryCode!: string;
+
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,32}$/, { message: 'subnationalUnit must be 1-32 chars of [A-Za-z0-9_-]' })
+  subnationalUnit!: string;
+
+  // Whitelisted here and narrowed by the engine to the fields evidence defines, each bounded.
+  @IsOptional()
+  @Allow()
+  residenceEvidence?: ResidenceEvidence[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'residenceSince must be an ISO date (YYYY-MM-DD)' })
+  residenceSince?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  intentToReside?: boolean;
+
+  @IsOptional()
+  @IsIn(RESIDENCE_MODES as readonly string[])
+  residenceMode?: ResidenceMode;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ResidenceAddressDto)
+  address?: ResidenceAddressDto;
 }
 
 /** Request body for `POST /residency/verify` (public credential check). */

@@ -233,11 +233,12 @@ indicator asks for as evidence: fourteen criteria, each printing the external re
 serves beside its verdict, held in CI at a recorded baseline that fails on regression. It is
 the project's own, not an external standard, and `README.md` says so where it describes it.
 
-Twelve of the fourteen pass. Criterion 8 (versioned events) fails: there is no event
+Thirteen of the fourteen pass. Criterion 8 (versioned events) fails: there is no event
 registry or envelope, and the audit log is an internal integrity record, not a published event
-stream. Criterion 10 is partial: a refusal is recorded and appealable, but there is no route to
-a record for a person with no verifiable identifier
-([ADR-0016](adr/0016-applicants-without-a-foundational-identifier.md)). `scripts/acceptance-baseline.json`
+stream. Criterion 10 passes on what it asserts: a refusal is recorded and appealable, and a
+person with no foundational identifier is referred, counted, and has their evidence kept for
+their return. It does not assert a credential for a person who will never hold an identifier;
+none exists ([ADR-0016](adr/0016-applicants-without-a-foundational-identifier.md)). `scripts/acceptance-baseline.json`
 records the verdict each criterion holds, and the build fails if one changes without it.
 
 **Stated plainly:** the dependency audit gate fails the build at *moderate* severity on

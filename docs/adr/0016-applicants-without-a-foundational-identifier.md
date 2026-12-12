@@ -1,7 +1,8 @@
 # 16. Applicants without a foundational identifier
 
-- Status: Proposed — a decision for the maintainers; the code today does what section "What the
-  code does today" says, and project acceptance criterion 10 reports PARTIAL until this is decided
+- Status: Accepted (2026-12-12) — the referral of option 3 is built and project acceptance
+  criterion 10 passes; the attested path of option 4 is not built, and is built when a
+  jurisdiction declares a class. See "As built"
 - Date: 2026-10-06
 - Relates to: [0004](0004-one-deployment-one-jurisdiction.md), [0010](0010-authentication-refs-are-not-residency-identities.md), [0014](0014-identity-links-are-a-record-not-a-column.md)
 
@@ -109,9 +110,49 @@ jurisdiction declares nothing.
   admit a Person whose only binding is an attestation, which is a change to the project's own
   specification and should be made there when the first jurisdiction declares the class.
 
+## As built
+
+Option 3, on 2026-12-12. Sections "What the code does today" and "Proposed decision" are kept
+as written; this is what exists now.
+
+- `POST /residency/referrals` (registrar) records a refusal with reason
+  `NO_FOUNDATIONAL_IDENTITY`. The request has no identifier, name or contact field. No person
+  record is created and no credential is issued.
+- Where the identifier is obtained is its own field, `residency.referral.enrolmentPath`, and is
+  returned beside the appeal path. It is not appended to the appeal path: one says where a
+  decision is contested and the other where a document is obtained, and a jurisdiction that
+  changes one should not have to rewrite the other.
+- The evidence is kept for a bounded period, `residency.referral.retainEvidenceDays` (default
+  180, `0` keeps none). This ADR said "keeps the evidence" and named no period; an unbounded
+  one would hold data about a person the register cannot name for as long as the table
+  exists. It is removed when used, is never read past its date, and a sweep removes it from
+  storage (`REFERRAL_EVIDENCE_PURGE_INTERVAL_SECONDS`).
+- Only the fields residence evidence defines are kept, each bounded, at most ten items.
+  Evidence of a method only an outside authority can give is discarded, as it is at enrolment.
+- `POST /residency/issue` with `referralReference` counts the kept evidence as if supplied
+  that day, under the same policy, and marks the referral completed on issuance. A reference
+  that names no open referral is returned as `REFERRAL_NOT_FOUND` or
+  `REFERRAL_ALREADY_COMPLETED` and is not recorded as a refusal.
+- `GET /admin/statistics` reports referrals and completions by unit, under the small-cell
+  rule.
+
+One consequence this ADR did not state. Because nothing identifying is stored, the reference
+is the only tie between the evidence and the person, exactly as it is the only tie between a
+refusal and the person who may appeal it. An officer completing an enrolment from a referral
+is relying on the person in front of them being the one who was referred. The kept evidence
+establishes residence and never identity, the identity rests on that day's verification and
+binding, and one referral completes one enrolment; but a reference handed to somebody else
+would carry the first person's residence evidence with it. A jurisdiction for which that is
+not acceptable sets `retainEvidenceDays: 0`.
+
+Not built: a referral raised from an enrolment application (ADR-0021) or from the
+self-service channel, and all of option 4.
+
 ## How this would be verified
 
-Criterion 10 today asserts the refusal is recorded with a reference, a reason and the appeal
+Criterion 10 asserted the refusal is recorded with a reference, a reason and the appeal
 path. Under option 3 it additionally asserts the reason class, the retained evidence, and the
-referral count. Under option 4 it asserts a declared-class issuance succeeds with the binding
+referral count, and that an enrolment is completed from the referral; it does, and passes.
+`npm run smoke:referral` covers the rest: what is and is not kept, lapse, the refusals that
+are not referrals, and the published count. Under option 4 it asserts a declared-class issuance succeeds with the binding
 method stated and no attested-only field present, and an undeclared-class request is refused.

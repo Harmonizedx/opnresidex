@@ -53,7 +53,14 @@ import { BreachCategory, BreachRecord, BreachStore } from '../core/privacy/breac
 import { Oid4vpStore, PresentationRequestRecord } from '../core/oid4vp/ports';
 import { OtpChallengeRecord, OtpStore } from '../core/sso/otp';
 import { OidcStore, OidcStoredItem } from '../core/sso/oidc-store';
-import { RefusalRecord, RefusalStore, ReviewStatus } from '../core/residency/refusal';
+import {
+  NO_FOUNDATIONAL_IDENTITY,
+  ReferralCount,
+  RefusalRecord,
+  RefusalStore,
+  RetainedEvidence,
+  ReviewStatus,
+} from '../core/residency/refusal';
 import {
   IdentityLink,
   IdentityLinkEvent,
@@ -907,6 +914,17 @@ export class PrismaRefusalStore implements RefusalStore {
     reviewedAt: r.reviewedAt ? r.reviewedAt.toISOString() : undefined,
     reviewNote: r.reviewNote ?? undefined,
     refusedAt: r.refusedAt.toISOString(),
+    // The referral half exists for one reason only; the columns are null on everything else.
+    ...(r.reason === NO_FOUNDATIONAL_IDENTITY
+      ? {
+          referral: {
+            ...(r.referralEnrolmentPath ? { enrolmentPath: r.referralEnrolmentPath } : {}),
+            ...(r.retainedEvidence ? { evidence: r.retainedEvidence as RetainedEvidence } : {}),
+            ...(r.evidenceExpiresAt ? { evidenceExpiresAt: r.evidenceExpiresAt.toISOString() } : {}),
+            ...(r.referralCompletedAt ? { completedAt: r.referralCompletedAt.toISOString() } : {}),
+          },
+        }
+      : {}),
   });
 
   async save(record: RefusalRecord): Promise<RefusalRecord> {
@@ -923,6 +941,14 @@ export class PrismaRefusalStore implements RefusalStore {
         humanReviewPath: record.humanReviewPath ?? null,
         reviewStatus: record.reviewStatus,
         refusedAt: new Date(record.refusedAt),
+        referralEnrolmentPath: record.referral?.enrolmentPath ?? null,
+        retainedEvidence: record.referral?.evidence
+          ? (record.referral.evidence as unknown as Prisma.InputJsonValue)
+          : Prisma.DbNull,
+        evidenceExpiresAt: record.referral?.evidenceExpiresAt
+          ? new Date(record.referral.evidenceExpiresAt)
+          : null,
+        referralCompletedAt: record.referral?.completedAt ? new Date(record.referral.completedAt) : null,
       },
     });
     return this.toRecord(r);
@@ -957,6 +983,55 @@ export class PrismaRefusalStore implements RefusalStore {
       },
     });
     return this.toRecord(r);
+  }
+
+  /**
+   * One conditional UPDATE, so that of two enrolments quoting the same referral exactly one
+   * is recorded against it. The evidence goes in the same statement that marks it used.
+   */
+  async completeReferral(reference: string, at: string): Promise<RefusalRecord | null> {
+    const claimed = await this.prisma.residencyRefusal.updateMany({
+      where: { reference, reason: NO_FOUNDATIONAL_IDENTITY, referralCompletedAt: null },
+      data: { referralCompletedAt: new Date(at), retainedEvidence: Prisma.DbNull, evidenceExpiresAt: null },
+    });
+    if (claimed.count === 0) return null;
+    return this.findByReference(reference);
+  }
+
+  async purgeLapsedEvidence(now: string): Promise<number> {
+    const purged = await this.prisma.residencyRefusal.updateMany({
+      where: { evidenceExpiresAt: { lte: new Date(now) } },
+      data: { retainedEvidence: Prisma.DbNull, evidenceExpiresAt: null },
+    });
+    return purged.count;
+  }
+
+  /** Two grouped counts and no rows: the one bulk read of refusals returns no record. */
+  async referralCounts(countryCode?: string): Promise<ReferralCount[]> {
+    const where = {
+      reason: NO_FOUNDATIONAL_IDENTITY,
+      ...(countryCode ? { countryCode: countryCode.toUpperCase() } : {}),
+    };
+    const by = ['countryCode', 'subnationalUnit'] as const;
+    const [referred, completed] = await Promise.all([
+      this.prisma.residencyRefusal.groupBy({ by: [...by], where, _count: { _all: true } }),
+      this.prisma.residencyRefusal.groupBy({
+        by: [...by],
+        where: { ...where, referralCompletedAt: { not: null } },
+        _count: { _all: true },
+      }),
+    ]);
+    const done = new Map(completed.map((c) => [`${c.countryCode}\0${c.subnationalUnit}`, c._count._all]));
+    return referred
+      .map((r) => ({
+        countryCode: r.countryCode,
+        subnationalUnit: r.subnationalUnit,
+        referred: r._count._all,
+        completed: done.get(`${r.countryCode}\0${r.subnationalUnit}`) ?? 0,
+      }))
+      .sort(
+        (a, b) => a.countryCode.localeCompare(b.countryCode) || a.subnationalUnit.localeCompare(b.subnationalUnit),
+      );
   }
 }
 

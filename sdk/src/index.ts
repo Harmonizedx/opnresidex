@@ -519,6 +519,14 @@ export class OpenResidencyClient {
   accessLog(body: RequestBody<Operation<'post', '/me/access-log'>>) {
     return this.request('post', '/me/access-log', { body });
   }
+  /**
+   * Operator action: needs the `registrar` role. Refer an applicant who has no foundational
+   * identifier. Returns the reference to hand them; pass it as `referralReference` to
+   * `issueResidency` when they return with one.
+   */
+  referApplicant(body: RequestBody<Operation<'post', '/residency/referrals'>>) {
+    return this.request('post', '/residency/referrals', { body, auth: 'operator' });
+  }
   /** Why an application was refused, and how to appeal. */
   refusal(reference: string) {
     return this.request('get', '/residency/refusals/{reference}', { path: { reference } });

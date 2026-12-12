@@ -146,7 +146,8 @@ export type BackgroundJob =
   | 'oidc_purge'
   | 'arrival_notice_sweep'
   | 'self_enrolment_purge'
-  | 'application_expiry';
+  | 'application_expiry'
+  | 'referral_evidence_purge';
 
 export function recordJobSuccess(job: BackgroundJob, at: number = Date.now()): void {
   jobLastSuccess.set({ job }, at / 1000);

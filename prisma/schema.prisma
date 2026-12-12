@@ -502,8 +502,23 @@ model ResidencyRefusal {
   reviewNote      String?
   refusedAt       DateTime  @default(now())
 
+  // A referral (ADR-0016): reason NO_FOUNDATIONAL_IDENTITY, for a person with no foundational
+  // identifier at all. These four are null on every other refusal.
+  //
+  // Where the identifier is obtained, as the jurisdiction worded it when the person was told.
+  referralEnrolmentPath String?
+  // The residence evidence the person brought, kept so it is not gathered twice. Held against
+  // the reference alone: no name, number or identifier is in it or beside it. Removed when
+  // used and when `evidenceExpiresAt` passes.
+  retainedEvidence      Json?
+  evidenceExpiresAt     DateTime?
+  // Set when an enrolment was completed from this referral.
+  referralCompletedAt   DateTime?
+
   @@index([subjectRef])
   @@index([countryCode, refusedAt])
+  @@index([reason, countryCode, subnationalUnit])
+  @@index([evidenceExpiresAt])
 }
 
 // One in-flight authorization at an EXTERNAL OpenID Provider (eSignet, a national eID,

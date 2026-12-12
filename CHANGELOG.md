@@ -12,6 +12,30 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
+### Added
+
+**A referral for an applicant with no foundational identifier (ADR-0016).** Such a person
+cannot be enrolled, and until now left with nothing. `POST /residency/referrals` (registrar)
+records that they came, as a refusal with reason `NO_FOUNDATIONAL_IDENTITY`, and returns a
+reference, the appeal path and, where the jurisdiction declares
+`residency.referral.enrolmentPath`, where the identifier is obtained. No person record is
+created and no credential is issued. The request has no identifier, name or contact field.
+
+The residence evidence the applicant brought is kept against the reference alone for
+`residency.referral.retainEvidenceDays` (default 180; `0` keeps none). Only the fields
+evidence defines are kept. When the person returns with an identifier,
+`POST /residency/issue` accepts `referralReference`: the kept evidence is counted under the
+same policy as evidence supplied that day, the referral is marked completed on issuance, and
+the kept copy is removed. One referral completes one enrolment.
+
+`GET /admin/statistics` gains `referrals`: referred and completed by unit, under the
+small-cell rule. Adds four nullable columns to `ResidencyRefusal` (additive migration
+`referral_without_foundational_identity`), a sweep that removes lapsed evidence
+(`REFERRAL_EVIDENCE_PURGE_INTERVAL_SECONDS`, default 3600), the audit action
+`residency.refer`, the SDK method `referApplicant`, and `npm run smoke:referral`. Acceptance
+criterion 10 passes. A credential for a person who will never hold an identifier is not
+built; ADR-0016 leaves it to a jurisdiction's declaration.
+
 ## 0.4.0 — 2026-12-12
 
 What a jurisdiction needs to run a register under its own law, beyond issuing a credential: a

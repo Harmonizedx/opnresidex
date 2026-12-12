@@ -428,6 +428,7 @@ export class PlatformService implements OnModuleDestroy {
         this.listConfigs().some((c) => ApplicationService.enabledFor(c))
           ? this.applications.expire()
           : Promise.resolve(0),
+      purgeReferralEvidence: () => this.refusalStore.purgeLapsedEvidence(new Date().toISOString()),
     });
     this.jobs.start();
 

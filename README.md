@@ -54,6 +54,11 @@ a state health scheme, a tax authority or a school placement actually decides on
 not replace the national ID or compete with it: verification against it is the first step, and the
 residency credential sits on top of the identity it establishes.
 
+An applicant who has no national ID cannot be enrolled, and is not simply turned away: the desk
+refers them, the referral is counted by unit, and the residence evidence they brought is kept
+for a bounded period so the enrolment is completed, not restarted, when they return with one
+([ADR-0016](docs/adr/0016-applicants-without-a-foundational-identifier.md)).
+
 | | National ID | Residency credential |
 |---|---|---|
 | **Question answered** | Is this a real, unique person? | Does this jurisdiction hold a residency record for that person? |
@@ -706,11 +711,12 @@ recorded baseline and fails on any regression. These are internal criteria; they
 standard and no external conformance is claimed for them. The external standards the software
 builds on are the ones below.
 
-Twelve of the fourteen pass. Criterion 8 (versioned events) fails: there is no event
+Thirteen of the fourteen pass. Criterion 8 (versioned events) fails: there is no event
 registry or envelope, and the audit log is an internal integrity record, not a published event
-stream. Criterion 10 is partial: a refusal is recorded and appealable, but there is no route to
-a record for a person with no verifiable identifier
-([ADR-0016](docs/adr/0016-applicants-without-a-foundational-identifier.md)). `scripts/acceptance-baseline.json`
+stream. Criterion 10 passes on what it asserts: a refusal is recorded and appealable, and a
+person with no foundational identifier is referred, counted, and has their evidence kept for
+their return. It does not assert a credential for a person who will never hold an identifier;
+none exists ([ADR-0016](docs/adr/0016-applicants-without-a-foundational-identifier.md)). `scripts/acceptance-baseline.json`
 records the verdict each criterion holds, and the build fails if one changes without it.
 
 **Checked in CI, on every pull request** (`npm run test:conformance`): the normative requirements

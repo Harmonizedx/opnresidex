@@ -32,6 +32,8 @@ export interface BackgroundJobDeps {
   purgeSelfEnrolment: () => Promise<number>;
   /** Returns how many applications were marked EXPIRED. A no-op where they are not enabled. */
   expireApplications: () => Promise<number>;
+  /** Returns how many referrals had lapsed evidence removed (ADR-0016). */
+  purgeReferralEvidence: () => Promise<number>;
 }
 
 export class BackgroundJobs {
@@ -42,6 +44,7 @@ export class BackgroundJobs {
   private auditCheckpointTimer?: NodeJS.Timeout;
   private selfEnrolmentTimer?: NodeJS.Timeout;
   private applicationTimer?: NodeJS.Timeout;
+  private referralEvidenceTimer?: NodeJS.Timeout;
 
   constructor(private deps: BackgroundJobDeps) {}
 
@@ -53,6 +56,7 @@ export class BackgroundJobs {
     this.startArrivalNoticeSweep();
     this.startSelfEnrolmentPurge();
     this.startApplicationExpiry();
+    this.startReferralEvidencePurge();
   }
 
   /** Stop every job. Safe to call when none were started. */
@@ -64,6 +68,7 @@ export class BackgroundJobs {
       this.arrivalNoticeTimer,
       this.selfEnrolmentTimer,
       this.applicationTimer,
+      this.referralEvidenceTimer,
     ]) {
       if (t) clearInterval(t);
     }
@@ -213,5 +218,29 @@ export class BackgroundJobs {
         .catch((e) => this.log.warn(`Applications: expiry sweep failed: ${(e as Error).message}`));
     }, seconds * 1000);
     this.applicationTimer.unref?.();
+  }
+
+  /**
+   * Remove the evidence kept for a referral once its period has ended (ADR-0016).
+   *
+   * Correctness does not depend on this running: lapsed evidence is never used or shown. What
+   * the sweep does is make the stored state agree, so that evidence about a person the
+   * register could not name is not held a day longer than the jurisdiction said.
+   * `REFERRAL_EVIDENCE_PURGE_INTERVAL_SECONDS=0` disables it for deployments that sweep from
+   * cron.
+   */
+  private startReferralEvidencePurge(): void {
+    const seconds = Number(process.env.REFERRAL_EVIDENCE_PURGE_INTERVAL_SECONDS ?? 3600);
+    if (!Number.isFinite(seconds) || seconds <= 0) return;
+    this.referralEvidenceTimer = setInterval(() => {
+      void this.deps
+        .purgeReferralEvidence()
+        .then((n) => {
+          recordJobSuccess('referral_evidence_purge');
+          if (n > 0) this.log.log(`Referrals: removed lapsed evidence from ${n} record(s)`);
+        })
+        .catch((e) => this.log.warn(`Referrals: evidence sweep failed: ${(e as Error).message}`));
+    }, seconds * 1000);
+    this.referralEvidenceTimer.unref?.();
   }
 }

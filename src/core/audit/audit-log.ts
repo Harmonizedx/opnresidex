@@ -45,6 +45,9 @@ export type AuditAction =
   | 'residency.provisional.expire'
   // A person reconsidered a refusal the software took. NDPA s.37 / GDPR Art.22.
   | 'residency.refusal.review'
+  // An applicant with no foundational identifier was referred (ADR-0016). No target: there
+  // is no person record, and the reference is the applicant's, not the log's.
+  | 'residency.refer'
   // ORCS §11 identity links: every operation is somebody's decision, and this is where it is attributable.
   | 'identity.link'
   | 'identity.link.dispute'

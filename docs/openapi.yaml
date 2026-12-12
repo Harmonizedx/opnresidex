@@ -1044,6 +1044,50 @@ paths:
         '401': { description: Operator authentication required }
         '403': { description: The operator lacks the `revoker` role }
         '404': { description: Unknown residentId }
+  /residency/referrals:
+    post:
+      tags: [residency]
+      summary: Refer an applicant who has no foundational identifier
+      description: >-
+        The register is keyed on a verified identifier, so a person without one cannot be
+        enrolled. This records that they came: a refusal of its own class,
+        `NO_FOUNDATIONAL_IDENTITY`, with a reference, the appeal path and where the identifier
+        is obtained (`residency.referral.enrolmentPath`). No person record is created and no
+        credential is issued.
+
+
+        The residence evidence the applicant brought is kept against the reference alone, for
+        `residency.referral.retainEvidenceDays` (default 180; `0` keeps none), so that it need
+        not be gathered again. Only the fields evidence defines are kept, an answer only an
+        outside authority can give is discarded, and nothing that names the person is stored.
+        When the person returns with an identifier, `POST /residency/issue` with
+        `referralReference` counts the kept evidence and completes the referral.
+
+
+        Referrals are counted by unit on `GET /admin/statistics`. Requires the `registrar`
+        role.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReferralRequest'
+      responses:
+        '201':
+          description: The referral, to hand to the applicant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReferralResult'
+        '400':
+          description: >-
+            An undeclared property, or a unit this jurisdiction has not declared
+            (`UNKNOWN_SUBNATIONAL_UNIT`, `INVALID_SUBNATIONAL_UNIT`). Nothing is recorded.
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: No config for the country }
+        '503': { description: The deployment has no refusal store, so a referral cannot be recorded }
   /residency/refusals/{reference}:
     get:
       tags: [residency]
@@ -2571,6 +2615,27 @@ paths:
                     additionalProperties:
                       type: object
                       additionalProperties: { type: integer }
+                  referrals:
+                    type: object
+                    description: >-
+                      Applicants referred because they have no foundational identifier, by
+                      unit, and how many of them later enrolled. Counts only, under the same
+                      threshold: a unit with fewer referrals than it is withheld, and then so is
+                      the total. Present on the JSON report; absent from the CSV.
+                    required: [total, units]
+                    properties:
+                      total: { type: [integer, 'null'] }
+                      units:
+                        type: array
+                        items:
+                          type: object
+                          required: [countryCode, subnationalUnit, referred, completed, suppressed]
+                          properties:
+                            countryCode: { type: string }
+                            subnationalUnit: { type: string }
+                            referred: { type: [integer, 'null'] }
+                            completed: { type: [integer, 'null'] }
+                            suppressed: { type: boolean }
                   totalResidents:
                     type: [integer, 'null']
                     description: >
@@ -4275,7 +4340,58 @@ components:
             is kept; anything else passes validation and is silently discarded. Stored as a
             hash for USSD matching, and as ciphertext only under `contactDirectory.mode:
             encrypted`. Never written to the credential, the audit log or any response.
+        referralReference:
+          type: string
+          pattern: '^REF(-[0-9A-HJKMNP-TV-Z]{4}){5}$'
+          description: >-
+            The reference of an earlier referral for this person (`POST /residency/referrals`).
+            The residence evidence kept from that visit is counted beside whatever this request
+            carries, under the same policy, and the referral is marked completed when a
+            credential is issued. It contributes nothing about identity. A reference that names
+            no open referral returns `rejected` with `REFERRAL_NOT_FOUND` or
+            `REFERRAL_ALREADY_COMPLETED`, and no refusal is recorded for it.
         offline: { type: boolean }
+    ReferralRequest:
+      type: object
+      description: >-
+        An applicant with no foundational identifier. There is deliberately no identifier,
+        name or contact field: the register cannot verify this person and keeps nothing that
+        says who they are.
+      required: [countryCode, subnationalUnit]
+      properties:
+        countryCode: { type: string, pattern: '^[A-Za-z]{2}$', example: NG }
+        subnationalUnit: { type: string, pattern: '^[A-Za-z0-9_-]{1,32}$', example: KD }
+        residenceEvidence:
+          type: array
+          maxItems: 10
+          items: { $ref: '#/components/schemas/ResidenceEvidence' }
+          description: >-
+            What the applicant brought. Kept only in the fields evidence defines, each bounded;
+            evidence of a method only an outside authority can give is discarded.
+        residenceSince: { type: string, format: date }
+        intentToReside: { type: boolean }
+        residenceMode:
+          type: string
+          enum: [dwelling, reference_address, no_fixed_abode]
+        address: { $ref: '#/components/schemas/ResidenceAddress' }
+    ReferralResult:
+      type: object
+      required: [status, reason, reference, appealPath]
+      properties:
+        status: { type: string, enum: [referred] }
+        reason: { type: string, enum: [NO_FOUNDATIONAL_IDENTITY] }
+        reference:
+          type: string
+          description: What the applicant brings back, with the identifier, to complete the enrolment.
+          example: REF-7K3Q-9M2P-4XWZ-A1BC-D5EF
+        appealPath: { type: string }
+        enrolmentPath:
+          type: string
+          description: Where the identifier is obtained. Present when the jurisdiction declares it.
+        evidenceRetainedUntil:
+          type: string
+          format: date-time
+          description: Until when the evidence brought today is kept. Absent when none is.
     IssueResult:
       type: object
       description: >-
@@ -5907,6 +6023,31 @@ components:
         reviewedAt: { type: string, format: date-time }
         reviewNote: { type: string }
         refusedAt: { type: string, format: date-time }
+        referral:
+          type: object
+          description: >-
+            Present only when `reason` is `NO_FOUNDATIONAL_IDENTITY`: the applicant had no
+            foundational identifier and was referred.
+          properties:
+            enrolmentPath: { type: string, description: Where the identifier is obtained. }
+            evidence:
+              type: object
+              description: >-
+                The residence evidence the applicant brought. Absent when the jurisdiction
+                keeps none, once `evidenceExpiresAt` has passed, and once it has been used.
+              properties:
+                residenceEvidence:
+                  type: array
+                  items: { $ref: '#/components/schemas/ResidenceEvidence' }
+                address: { $ref: '#/components/schemas/ResidenceAddress' }
+                residenceSince: { type: string, format: date }
+                intentToReside: { type: boolean }
+                residenceMode: { type: string, enum: [dwelling, reference_address, no_fixed_abode] }
+            evidenceExpiresAt: { type: string, format: date-time }
+            completedAt:
+              type: string
+              format: date-time
+              description: When an enrolment was completed from this referral.
     RefusalReviewRequest:
       type: object
       required: [status]

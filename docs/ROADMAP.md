@@ -4,7 +4,7 @@ What is planned, what triggers it, and what is deliberately not planned. Dated s
 tell a stale entry from a current one. The acceptance suite (`npm run acceptance`) is the
 authoritative statement of what is done; this page is the statement of what is next.
 
-Updated 2026-11-24.
+Updated 2026-12-12.
 
 ## Planned, in order
 
@@ -12,7 +12,8 @@ Updated 2026-11-24.
 | --- | --- | --- |
 | Interfaces in the languages people use, starting with Hausa for the first Nigerian deployment: the USSD menu, the enrolment interface, the resident self-service pages | the first deployment's language list | not started |
 | Offline enrolment with later synchronisation: a desk that loses connectivity continues enrolling and reconciles when it returns | a deployment with intermittent connectivity at enrolment points | partly present: provisional issuance exists; a queued, resumable enrolment client does not |
-| A referral path for applicants without a foundational identifier, with the applicant's evidence kept and the referral counted | decision on ADR-0016 | proposed |
+| A referral path for applicants without a foundational identifier, with the applicant's evidence kept and the referral counted | — | shipped ([ADR-0016](adr/0016-applicants-without-a-foundational-identifier.md)); acceptance criterion 10 passes |
+| A jurisdiction-declared attested path for named classes of person who will not obtain a foundational identifier (ADR-0016, option 4) | a jurisdiction declares the class in its own law | not started |
 | Conflict detection under an explicit, per-peer exclusivity rule, evaluated over a signed arrival notice from a peer jurisdiction | — | shipped ([ADR-0018](adr/0018-arrival-notices-under-a-declared-exclusivity-rule.md)); acceptance criterion 2 passes. A second deployment to exchange notices with is an adopter's, not a code, dependency |
 | A GovStack Digital Registries self-assessment with a thin data adapter and a filed fit-gap | none; next engineering slot | not started |
 | SD-JWT VC issuance with Token Status List and ES256, alongside the existing JSON-LD and JWT formats | a named wallet for a named adopter needs selective disclosure of the name and date-of-birth block, or an eIDAS-style verifier appears | deferred |
@@ -29,7 +30,6 @@ Updated 2026-11-24.
   the project's own and no external conformance is claimed for it.
 - Whether to build an event architecture or amend the specification to make the audit chain the
   record (§15 criterion 8).
-- ADR-0016.
 
 ## Not planned
 
