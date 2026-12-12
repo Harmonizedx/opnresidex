@@ -17,6 +17,13 @@ secret nobody had set for an example jurisdiction that does not exist.
 So: examples that need secrets live here. Copy one in, set its secrets, and the fail-closed
 behaviour then protects you rather than blocking you.
 
+## Enrolment capture template
+
+`enrolment-capture.yaml` shows every block of the enrolment-capture layer (ADR-0005): local
+fields a counter records, the three portrait modes, the printed ID document, and a resident
+id assigned by an outside system. Each block is independent and off by default; copy the ones
+you need. It is not a complete jurisdiction file and is not loadable on its own.
+
 ## Address authority templates
 
 `address-authorities/` holds one template for each kind of answer an address authority can

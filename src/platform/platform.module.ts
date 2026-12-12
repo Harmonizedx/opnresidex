@@ -12,6 +12,7 @@ import {
   PrismaOid4vpStore,
   PrismaOidcStore,
   PrismaRefusalStore,
+  PrismaCaptureStore,
     PrismaIdentityLinkStore,
   PrismaOtpStore,
     PrismaUpstreamAuthStore,
@@ -53,6 +54,7 @@ import { PlatformService } from './platform.service';
     PrismaWebAuthnCredentialStore,
     PrismaSelfEnrolmentStore,
     PrismaApplicationStore,
+    PrismaCaptureStore,
     PlatformService,
   ],
   exports: [

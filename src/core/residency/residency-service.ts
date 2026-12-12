@@ -46,7 +46,9 @@ import {
 import { APPLICANT_SUBMITTER, automatedDecider, decisionModeFor } from './decision-mode';
 import { AssuranceRegistry } from '../assurance/registry';
 import { buildDefaultAssuranceRegistry } from '../assurance/profiles';
-import { generateResidentId } from './resident-id';
+import { generateResidentId, isValidResidentId, residentIdPattern } from './resident-id';
+import { ResidentIdSource, ResidentIdSourceField, disclosablePerson } from './resident-id-source';
+import type { CaptureStore } from '../enrolment/capture';
 import { erasureTombstone } from '../privacy/erasure';
 import {
   RetentionPolicy,
@@ -450,6 +452,17 @@ export class ResidencyService {
      * is a jurisdiction's own, unlike the deployment-wide biometric authority.
      */
     private addressAuthoritiesFor?: (cfg: CountryConfig) => AddressAuthority[],
+    /**
+     * The enrolment-capture layer (ADR-0005). Optional for the same additive reason: with
+     * neither, every id is minted here and nothing is captured beside the record, which is
+     * what every deployment did before these existed.
+     */
+    private capture: {
+      /** Where captured attributes and portraits are kept, so that erasure removes them. */
+      store?: CaptureStore;
+      /** The system that assigns resident ids, where a jurisdiction's come from outside. */
+      residentIdSourceFor?: (cfg: CountryConfig) => ResidentIdSource | null;
+    } = {},
   ) {}
 
   /**
@@ -1088,8 +1101,16 @@ export class ResidencyService {
     // credential issued under the ended relationship keeps its bit, so that credential stays
     // revoked; reusing the index would resurrect a dead credential the moment the new one was
     // issued. Indices are only ever handed out by `nextStatusIndex`, so none is reused.
-    const residentId =
-      existing?.residentId ?? (await this.generateUniqueResidentId(cfg, req.subnationalUnit));
+    let residentId = existing?.residentId;
+    if (!residentId) {
+      const minted = await this.mintResidentId(cfg, req.subnationalUnit, identity);
+      // Not recorded as a refusal: the person met every rule, and what failed is the system
+      // that assigns the number. They are told to come back, not that they were refused.
+      if (!minted.ok) {
+        return { status: 'rejected', reason: minted.reason, ...(selfService ? { ownerAuthenticated: true } : {}) };
+      }
+      residentId = minted.id;
+    }
     const statusListIndex = await this.store.nextStatusIndex(cfg.countryCode);
     const unit = cfg.subnationalUnits.find((u) => u.code === req.subnationalUnit);
 
@@ -1456,6 +1477,38 @@ export class ResidencyService {
    * conversion at the point where the value is actually created and checked for
    * uniqueness. A cast further down would brand whatever happened to be in scope.
    */
+  private async mintResidentId(
+    cfg: CountryConfig,
+    unitCode: string,
+    identity: Partial<Record<ResidentIdSourceField, string | undefined>>,
+  ): Promise<{ ok: true; id: ResidentId } | { ok: false; reason: string }> {
+    if (cfg.residentIdSource.mode !== 'external') {
+      return { ok: true, id: await this.generateUniqueResidentId(cfg, unitCode) };
+    }
+    // The id belongs to another system (ADR-0005 s.4). It is asked for, checked against the
+    // jurisdiction's own format and this register, and never replaced by one minted here.
+    const source = this.capture.residentIdSourceFor?.(cfg);
+    if (!source) return { ok: false, reason: 'RESIDENT_ID_SOURCE_UNAVAILABLE' };
+    const assigned = await source.assign({
+      countryCode: cfg.countryCode,
+      subnationalUnit: unitCode,
+      requestRef: randomBytes(16).toString('hex'),
+      person: disclosablePerson(cfg.residentIdSource.external?.send, identity),
+    });
+    if (!assigned.ok) return { ok: false, reason: 'RESIDENT_ID_SOURCE_UNAVAILABLE' };
+    const unit = cfg.subnationalUnits.find((u) => u.code === unitCode);
+    // Held to the shape as well as the check digit: with no checksum configured, the
+    // validator alone accepts any non-empty string, and this id was not minted here.
+    const format = unit?.residentId ?? cfg.residentId;
+    if (!new RegExp(residentIdPattern(format)).test(assigned.id) || !isValidResidentId(assigned.id, format)) {
+      return { ok: false, reason: 'RESIDENT_ID_SOURCE_INVALID_ID' };
+    }
+    if (await this.store.findByResidentId(asResidentId(assigned.id))) {
+      return { ok: false, reason: 'RESIDENT_ID_SOURCE_DUPLICATE_ID' };
+    }
+    return { ok: true, id: asResidentId(assigned.id) };
+  }
+
   private async generateUniqueResidentId(
     cfg: CountryConfig,
     unitCode: string,
@@ -1997,6 +2050,9 @@ export class ResidencyService {
 
     await this.revoke(cfg, residentId);
     const erased = await this.store.erase(asResidentId(residentId), erasureTombstone(), at);
+    // What the counter captured beside the record goes with it: a photograph and a ward are
+    // as identifying as the name that has just been destroyed (ADR-0005).
+    await this.capture.store?.remove(residentId);
     return { status: 'erased', record: erased ?? undefined };
   }
 

@@ -655,14 +655,23 @@ This repository is the generic public infrastructure, not a single-country app:
   in at, and an entry point where residency is anchored on addresses. A face match excludes
   people without a camera and fails more often for some people than others; a jurisdiction
   that requires it is choosing to send them to a desk.
-- **Enrolment capture is out of scope.** This issues a credential, not a card. There is no
-  portrait capture or storage (a photo returned by a foundational source is dropped, never
-  persisted), no printed ID-slip renderer, and no schema for local demographic fields — ward,
-  polling unit, occupation, address. The `Resident` model holds the minimized attributes carried
-  into the credential and nothing else. A jurisdiction replacing an existing enrolment-desk system
-  keeps that system, or builds the capture layer on top; the resident-facing artifact here is the
-  credential and its QR, which is what verifies offline. A card, a printed QR and a USSD lookup
-  are all carriers of the same record, and a deployment may issue any of them or none.
+- **Enrolment capture is opt-in, and stays beside the credential.** By default this issues a
+  credential and holds nothing else: no local demographic fields, no photograph (one returned
+  by a foundational source is dropped, never persisted), no printed document. A jurisdiction
+  replacing an enrolment-desk system may declare any of four things
+  ([ADR-0005](docs/adr/0005-enrolment-capture-layer.md)): local fields such as ward, polling
+  unit and occupation; a portrait that is either matched and discarded or stored under a named
+  legal basis; a printed ID document; and a resident id assigned by an outside system. What it
+  captures is kept in a table of its own. The `Resident` model still holds only the minimized
+  attributes carried into the credential, so nothing captured can reach a credential, a
+  sign-in claim or the statistics export; `npm run smoke:enrolment-capture` asserts that
+  against issued credentials in both formats. The printed document is SVG, not PDF, and its QR
+  is the credential itself, which is what verifies offline. What it does not do: declared
+  fields are not versioned, so a decision cannot be replayed against the field set in force
+  when it was made; a stored portrait is an identity-document photograph and is never matched
+  against by this software; and no adapter for a named id-assigning system ships. A card, a
+  printed QR and a USSD lookup are all carriers of the same record, and a deployment may issue
+  any of them or none.
 - **What the credential does not prove.** It states that this jurisdiction holds a residency
   record for a person whose identity was verified against a named foundational source, at a
   stated assurance level, by a stated method. It does not prove identity on its own — the

@@ -3,10 +3,14 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  Header,
+  HttpCode,
   NotFoundException,
   Param,
   Post,
+  Put,
   Req,
   ServiceUnavailableException,
   UseGuards,
@@ -21,7 +25,9 @@ import { operatorActor } from '../core/operator/operator';
 import { PlatformService } from '../platform/platform.service';
 import { residentIdPattern } from '../core/residency/resident-id';
 import {
+  CaptureDto,
   CredentialTransitionDto,
+  IdDocumentDto,
   IssueDto,
   LinkIdentityDto,
   LinkReasonDto,
@@ -36,6 +42,17 @@ import {
   CredentialDeliveryDto,
 } from './dto/residency.dto';
 import { LinkOutcome } from '../core/identity/identity-link';
+import {
+  CapturePolicy,
+  PortraitMatch,
+  matchTransientPortrait,
+  prepareCapture,
+  readableCapture,
+  saveCapture,
+} from '../core/enrolment/capture';
+import { renderIdDocument } from '../core/enrolment/id-document';
+import { encodeCredentialQr } from '../core/offline/qr';
+import { shortHash } from '../core/foundational/util';
 import { withoutLapsedEvidence } from '../core/residency/refusal';
 import { AuditAction } from '../core/audit/audit-log';
 import { observeIssuance } from '../observability/metrics';
@@ -50,6 +67,24 @@ import { observeIssuance } from '../observability/metrics';
  * Public residency API. Note there is no country-specific code here: the controller
  * only resolves a CountryConfig and delegates to the generic ResidencyService.
  */
+/**
+ * Attributes as they are printed. A `unit-list` attribute is stored as the unit's code, which
+ * is what stays stable when a unit is renamed, and printed as its name, which is what a
+ * person reading the document recognises.
+ */
+function printableAttributes(
+  policy: CapturePolicy,
+  attributes: Record<string, string>,
+  units: { code: string; name: string }[],
+): Record<string, string> {
+  const out: Record<string, string> = { ...attributes };
+  for (const decl of policy.attributes) {
+    if (decl.source !== 'unit-list' || out[decl.key] === undefined) continue;
+    out[decl.key] = units.find((u) => u.code === out[decl.key])?.name ?? out[decl.key];
+  }
+  return out;
+}
+
 @Controller('residency')
 export class ResidencyController {
   constructor(private platform: PlatformService) {}
@@ -99,6 +134,43 @@ export class ResidencyController {
     const cfg = this.platform.getConfig(body.countryCode);
     if (!cfg) throw new NotFoundException(`No config for country ${body.countryCode}`);
 
+    // What the counter captures beside the record (ADR-0005) is held to the jurisdiction's
+    // declarations BEFORE anything is verified or issued: a missing required field or an
+    // undeclared one is a mistake in the request, and finding it after a credential exists
+    // would leave a resident enrolled without the fields the jurisdiction requires.
+    const capturePolicy = this.platform.capturePolicyFor(cfg);
+    const prepared = prepareCapture(
+      capturePolicy,
+      { attributes: body.attributes, portrait: body.portrait },
+      { enrolling: true },
+    );
+    if (!prepared.ok) throw new BadRequestException({ error: prepared.reason, field: prepared.field });
+
+    // Under `portrait.mode: transient` the photograph is put to the biometric authority
+    // against the portrait the identity source holds, and then dropped: nothing below this
+    // block keeps it. A match is offered to the engine as a `face_match` binding where the
+    // officer attested none of their own, and counts only if the jurisdiction accepts that
+    // method. A non-match binds nobody and is not itself a refusal: whether the enrolment
+    // can proceed without a binding is the jurisdiction's binding policy, applied as ever.
+    let faceMatch: PortraitMatch | undefined;
+    let binding = body.binding;
+    if (prepared.capture.portrait && capturePolicy.portrait.mode === 'transient') {
+      faceMatch = await matchTransientPortrait(this.platform.getBiometricMatcher(), {
+        countryCode: cfg.countryCode,
+        identifiers: body.identifiers,
+        identifierKeys: cfg.foundational.inputs.filter((i) => !i.secret).map((i) => i.key),
+        portrait: prepared.capture.portrait,
+      });
+      if (faceMatch.matched && !binding) {
+        binding = {
+          method: 'face_match',
+          ref: faceMatch.source,
+          verifiedAt: new Date().toISOString(),
+          ...(faceMatch.score != null ? { score: faceMatch.score } : {}),
+        };
+      }
+    }
+
     const result = await this.platform.getResidency().issue(cfg, {
       countryCode: body.countryCode,
       subnationalUnit: body.subnationalUnit,
@@ -106,7 +178,7 @@ export class ResidencyController {
       holderId: body.holderId,
       challengeRef: body.challengeRef,
       proofOfResidence: body.proofOfResidence,
-      binding: body.binding,
+      binding,
       residenceEvidence: body.residenceEvidence,
       residenceSince: body.residenceSince,
       intentToReside: body.intentToReside,
@@ -129,6 +201,21 @@ export class ResidencyController {
       unit: body.subnationalUnit,
       unitIsDeclared: cfg.subnationalUnits.some((u) => u.code === body.subnationalUnit),
     });
+
+    // The capture is written once there is a resident to write it for, and only on a fresh
+    // issuance: `exists` returns somebody already enrolled, whose captured fields are
+    // corrected through the capture route, with its own audit entry, and not overwritten here.
+    let captured: string[] | undefined;
+    if (result.status === 'issued') {
+      const saved = await saveCapture(
+        this.platform.getCaptureStore(),
+        capturePolicy,
+        result.residentId,
+        prepared.capture,
+        operatorActor(operator),
+      );
+      if (saved) captured = [...Object.keys(saved.attributes), ...(saved.portrait ? ['portrait'] : [])];
+    }
 
     // Contact capture, once we know which resident this is. Deliberately after issuance
     // and non-fatal: a phone number that cannot be stored must not cost the applicant
@@ -154,9 +241,207 @@ export class ResidencyController {
         // record whether or not the answer counted. Authority, kind and yes/no only: a
         // location capture is never written here (ADR-0022 s.7).
         addressChecks: 'addressChecks' in result ? result.addressChecks : undefined,
+        // Which local fields were captured, by key. Never a value, never the photograph.
+        captured,
+        // What the biometric authority said about a photograph taken at the desk: the
+        // verdict, the authority and its reason. Never the photograph.
+        faceMatch,
       },
     });
     return result;
+  }
+
+  /**
+   * What the counter holds for a resident beside the record (ADR-0005): the local fields the
+   * jurisdiction declared, and a portrait where it stores one.
+   *
+   * Only what the jurisdiction declares TODAY is returned. A read is recorded as a
+   * disclosure, so it appears in the resident's own access log.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Get(':residentId/capture')
+  async readCapture(@Req() req: RequestWithOperator, @Param('residentId') residentId: string) {
+    const operator = requireOperator(req);
+    const { cfg } = await this.residentAndConfig(residentId);
+    const policy = this.platform.capturePolicyFor(cfg);
+    const stored = await this.platform.getCaptureStore().find(residentId);
+    const capture = stored ? readableCapture(policy, stored) : null;
+    await this.platform.getAudit().record({
+      action: 'enrolment.capture.read',
+      actor: operatorActor(operator),
+      target: residentId,
+      countryCode: cfg.countryCode,
+      outcome: 'success',
+      metadata: { portrait: !!capture?.portrait },
+    });
+    return {
+      residentId,
+      attributes: capture?.attributes ?? {},
+      portrait: capture?.portrait ?? null,
+      updatedAt: capture?.updatedAt ?? null,
+    };
+  }
+
+  /**
+   * Correct or add to a resident's capture. Attributes are merged: a field not named is left
+   * as it was. A portrait replaces the one held, and is kept only where the jurisdiction's
+   * mode is `stored`; under `transient` it is refused here, because there is no enrolment for
+   * it to be matched in.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Put(':residentId/capture')
+  async writeCapture(
+    @Req() req: RequestWithOperator,
+    @Param('residentId') residentId: string,
+    @Body() body: CaptureDto,
+  ) {
+    const operator = requireOperator(req);
+    const { cfg } = await this.residentAndConfig(residentId);
+    const policy = this.platform.capturePolicyFor(cfg);
+    const prepared = prepareCapture(
+      policy,
+      { attributes: body.attributes, portrait: body.portrait },
+      { enrolling: false },
+    );
+    if (!prepared.ok) throw new BadRequestException({ error: prepared.reason, field: prepared.field });
+    if (prepared.capture.portrait && policy.portrait.mode !== 'stored') {
+      throw new BadRequestException({ error: 'PORTRAIT_NOT_STORED' });
+    }
+    const saved = await saveCapture(
+      this.platform.getCaptureStore(),
+      policy,
+      residentId,
+      prepared.capture,
+      operatorActor(operator),
+    );
+    await this.platform.getAudit().record({
+      action: 'enrolment.capture.write',
+      actor: operatorActor(operator),
+      target: residentId,
+      countryCode: cfg.countryCode,
+      outcome: 'success',
+      metadata: {
+        fields: Object.keys(prepared.capture.attributes ?? {}),
+        portrait: !!prepared.capture.portrait,
+      },
+    });
+    const capture = saved ? readableCapture(policy, saved) : null;
+    return {
+      residentId,
+      attributes: capture?.attributes ?? {},
+      portrait: capture?.portrait ? { mime: capture.portrait.mime, capturedAt: capture.portrait.capturedAt } : null,
+      updatedAt: capture?.updatedAt ?? null,
+    };
+  }
+
+  /** Remove a resident's stored portrait and keep the rest of the capture. */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Delete(':residentId/capture/portrait')
+  async removePortrait(@Req() req: RequestWithOperator, @Param('residentId') residentId: string) {
+    const operator = requireOperator(req);
+    const { cfg } = await this.residentAndConfig(residentId);
+    const removed = await this.platform
+      .getCaptureStore()
+      .removePortrait(residentId, operatorActor(operator), new Date().toISOString());
+    await this.platform.getAudit().record({
+      action: 'enrolment.capture.portrait.remove',
+      actor: operatorActor(operator),
+      target: residentId,
+      countryCode: cfg.countryCode,
+      outcome: removed ? 'success' : 'failure',
+    });
+    if (!removed) throw new NotFoundException('No portrait is stored for this resident');
+    return { residentId, removed: true };
+  }
+
+  /**
+   * The printed ID document for a resident (ADR-0005 s.3), as SVG.
+   *
+   * The caller supplies the credential, because the register does not keep one: it is
+   * returned once, at issuance. It is verified, and must be this resident's current
+   * credential, before anything is drawn. The QR on the document is that credential, so the
+   * paper verifies offline by the same mechanism a wallet does.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Post(':residentId/id-document')
+  @HttpCode(200)
+  @Header('content-type', 'image/svg+xml; charset=utf-8')
+  async idDocument(
+    @Req() req: RequestWithOperator,
+    @Param('residentId') residentId: string,
+    @Body() body: IdDocumentDto,
+  ): Promise<string> {
+    const operator = requireOperator(req);
+    const { record, cfg } = await this.residentAndConfig(residentId);
+    if (!cfg.idDocument.enabled) throw new NotFoundException('No ID document is configured for this jurisdiction');
+
+    await this.platform.syncStatusList(cfg);
+    const outcome = await this.platform.getVerifier().verify(body.credential, { offline: false });
+    const subjectId = outcome.subject?.residentId;
+    if (!outcome.valid || subjectId !== residentId) {
+      await this.platform.getAudit().record({
+        action: 'residency.id-document.render',
+        actor: operatorActor(operator),
+        target: residentId,
+        countryCode: cfg.countryCode,
+        outcome: 'failure',
+        metadata: { reason: outcome.valid ? 'CREDENTIAL_NOT_THIS_RESIDENT' : outcome.reason },
+      });
+      throw new BadRequestException({
+        error: outcome.valid ? 'CREDENTIAL_NOT_THIS_RESIDENT' : 'CREDENTIAL_NOT_VALID',
+        reason: outcome.valid ? undefined : outcome.reason,
+      });
+    }
+
+    const policy = this.platform.capturePolicyFor(cfg);
+    const stored = await this.platform.getCaptureStore().find(residentId);
+    const capture = stored ? readableCapture(policy, stored) : null;
+    const qr = await encodeCredentialQr(body.credential, {
+      residentId,
+      integrity: shortHash(body.credential),
+    });
+    const unit = cfg.subnationalUnits.find((u) => u.code === record.subnationalUnit);
+    const rendered = renderIdDocument({
+      layout: cfg.idDocument,
+      issuerName: cfg.credential.issuerName,
+      record: {
+        residentId: record.residentId,
+        fullName: record.person.fullName,
+        givenName: record.person.givenName,
+        familyName: record.person.familyName,
+        dateOfBirth: record.person.dateOfBirth,
+        gender: record.person.gender,
+        subnationalUnit: unit?.name ?? record.subnationalUnit,
+      },
+      attributes: capture ? printableAttributes(policy, capture.attributes, cfg.subnationalUnits) : undefined,
+      attributeLabels: Object.fromEntries(policy.attributes.map((a) => [a.key, a.label])),
+      qrPayload: qr.payload,
+      qrMode: qr.mode,
+      portrait: capture?.portrait ? { mime: capture.portrait.mime, data: capture.portrait.data } : undefined,
+      logo: this.platform.idDocumentLogoFor(cfg) ?? undefined,
+    });
+    await this.platform.getAudit().record({
+      action: 'residency.id-document.render',
+      actor: operatorActor(operator),
+      target: residentId,
+      countryCode: cfg.countryCode,
+      outcome: 'success',
+      metadata: { fields: rendered.printed, qr: qr.mode, portrait: !!capture?.portrait && cfg.idDocument.showPortrait },
+    });
+    return rendered.svg;
+  }
+
+  /** The resident's record and their jurisdiction's config, or a 404. */
+  private async residentAndConfig(residentId: string) {
+    const record = await this.platform.getStore().findByResidentId(residentId);
+    if (!record || record.erasedAt) throw new NotFoundException('Unknown residentId');
+    const cfg = this.platform.getConfig(record.countryCode);
+    if (!cfg) throw new NotFoundException(`No config for country ${record.countryCode}`);
+    return { record, cfg };
   }
 
   /**

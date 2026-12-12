@@ -183,6 +183,70 @@ function addressAuthorityRecipients(cfg: CountryConfig): string[] {
   });
 }
 
+/**
+ * The system that assigns resident ids, as a recipient, with the fields the jurisdiction
+ * chose to send it (ADR-0005 s.4). Listed even when it is sent nothing about the person: it
+ * still learns that somebody enrolled, in which unit, and which number they were given.
+ */
+function residentIdSourceRecipient(cfg: CountryConfig): string[] {
+  const ext = cfg.residentIdSource.mode === 'external' ? cfg.residentIdSource.external : undefined;
+  if (!ext) return [];
+  return [
+    `resident id source ${ext.name ?? ext.adapter}, as a request for the resident's identifier carrying: ` +
+      ['the subnational unit', 'a request reference', ...ext.send].join(', '),
+  ];
+}
+
+/**
+ * What the counter captures beside the credential (ADR-0005), as its own activity: it has
+ * its own data, its own storage and, for a stored portrait, its own legal basis. Absent
+ * where a jurisdiction declares none of it.
+ */
+function enrolmentCaptureActivity(
+  cfg: CountryConfig,
+  retention: string,
+  security: string[],
+): ProcessingActivity | undefined {
+  const attributes = cfg.enrolment.attributes;
+  const portrait = cfg.enrolment.portrait;
+  if (attributes.length === 0 && portrait.mode === 'none') return undefined;
+  const personalData: string[] = [];
+  if (attributes.length) {
+    personalData.push(`local fields declared by the jurisdiction: ${attributes.map((a) => `${a.label} (${a.key})`).join(', ')}`);
+  }
+  if (portrait.mode === 'stored') personalData.push('an identity-document photograph of the resident');
+  if (portrait.mode === 'transient') {
+    personalData.push('a photograph taken at enrolment, sent to the biometric authority for a face match and not kept');
+  }
+  const notHeld = ['any of this in the credential, in a sign-in claim or in the statistics export'];
+  if (portrait.mode !== 'stored') notHeld.push('a photograph of the resident');
+  notHeld.push('a biometric template: a stored photograph is for printing and is never matched against here');
+  return {
+    id: 'enrolment-capture',
+    purpose: 'Record the local details the jurisdiction’s enrolment counter requires, and print an identity document where one is configured',
+    legalBasisRefs:
+      portrait.mode === 'stored' && portrait.legalBasisRef
+        ? [portrait.legalBasisRef]
+        : cfg.dataProtection.legalBases.length
+          ? cfg.dataProtection.legalBases.map((b) => b.id)
+          : ['to be declared'],
+    dataSubjects: ['residents'],
+    personalData,
+    notHeld,
+    recipients: [
+      'enrolment officers of the agency',
+      ...(cfg.idDocument.enabled ? ['the resident, as a printed document carrying the credential as its QR'] : []),
+      ...(portrait.mode === 'transient' ? [`the biometric authority (${cfg.biometric.source ?? cfg.biometric.provider}), as a face match`] : []),
+    ],
+    retention: `${retention}; removed when the resident's record is erased`,
+    security: [...security, 'held in a table of its own, apart from the record the credential is built from'],
+    toComplete: [
+      ...(attributes.length ? ['the necessity of each declared local field for the stated purpose'] : []),
+      ...(portrait.mode === 'stored' ? ['the retention period for photographs, if shorter than for the record'] : []),
+    ],
+  };
+}
+
 function retentionText(cfg: CountryConfig, profile: RegulatoryProfile): string {
   const r = cfg.residency.retention;
   if (r.legalHold) return 'legal hold in force: all retention deletion suspended';
@@ -219,6 +283,7 @@ export function recordOfProcessing(
     'per-operator identity, roles and keys; in-application rate limiting',
     'encryption in transit; contact ciphertext under a key outside the database where kept',
   ];
+  const storedPortraits = cfg.enrolment.portrait.mode === 'stored';
   const activities: ProcessingActivity[] = [
     {
       id: 'enrolment-and-issuance',
@@ -228,7 +293,8 @@ export function recordOfProcessing(
       legalBasisRefs: baseRefs.length ? baseRefs : ['to be declared: the state’s registration law'],
       dataSubjects: ['residents and applicants for residency', ...(cfg.residency.residence?.modes?.noFixedAbode?.allowed ? ['persons with no fixed abode, including in displacement or host communities'] : [])],
       personalData: PERSONAL_DATA_RESIDENT,
-      notHeld: NOT_HELD,
+      // The line about photographs is true only where none is stored (ADR-0005).
+      notHeld: storedPortraits ? NOT_HELD.filter((n) => !n.startsWith('a photograph')) : NOT_HELD,
       recipients: [
         'the resident, as a credential',
         'the foundational identity authority, as a verification request (identifier and date of birth)',
@@ -242,6 +308,7 @@ export function recordOfProcessing(
                 'self-enrolment carrying: a live face capture (not retained here), the foundational identifier',
             ]
           : []),
+        ...residentIdSourceRecipient(cfg),
       ],
       retention,
       security,
@@ -320,6 +387,8 @@ export function recordOfProcessing(
       toComplete: ['the suppression threshold the deployment publishes under (STATISTICS_SUPPRESSION_THRESHOLD)'],
     },
   ];
+  const capture = enrolmentCaptureActivity(cfg, retention, security);
+  if (capture) activities.push(capture);
   const toComplete = [
     `hosting location and provider, and whether any processor is outside the country${profile.hostingNote ? ` (${profile.hostingNote})` : ''}`,
     'the SMS aggregator and any other processor, by name',
@@ -405,7 +474,13 @@ export function dpiaFacts(
       purposes: ['residency enrolment and credential issuance', 'consent management', 'federated sign-in', 'credential verification and presentation', 'delivery recording', 'resident access log', 'audit and statistics'],
       categoriesOfDataSubject: ['residents and applicants', ...(modes.length ? ['persons with no fixed abode or using a reference address'] : []), 'operators (as actors in the audit log)'],
       categoriesOfPersonalData: PERSONAL_DATA_RESIDENT,
-      specialCategoryData: biometrics ? ['biometric verification against the configured provider (templates not persisted here)'] : ['none held by this software'],
+      specialCategoryData: [
+        ...(biometrics ? ['biometric verification against the configured provider (templates not persisted here)'] : []),
+        // A photograph is not a template, and whether it is special-category data turns on
+        // how it is used; it is listed so the assessment decides that, not the software.
+        ...(cfg.enrolment.portrait.mode === 'stored' ? ['identity-document photographs of residents, stored for printing (enrolment.portrait.mode: stored)'] : []),
+        ...(!biometrics && cfg.enrolment.portrait.mode !== 'stored' ? ['none held by this software'] : []),
+      ],
       recipients: [
         'the resident (credential, receipts, access log)',
         'the foundational identity authority (verification requests)',

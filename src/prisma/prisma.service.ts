@@ -61,6 +61,7 @@ import {
   RetainedEvidence,
   ReviewStatus,
 } from '../core/residency/refusal';
+import { CaptureRecord, CaptureStore, PortraitMime, StoredPortrait } from '../core/enrolment/capture';
 import {
   IdentityLink,
   IdentityLinkEvent,
@@ -1043,6 +1044,102 @@ export class PrismaRefusalStore implements RefusalStore {
       .sort(
         (a, b) => a.countryCode.localeCompare(b.countryCode) || a.subnationalUnit.localeCompare(b.subnationalUnit),
       );
+  }
+}
+
+/**
+ * Prisma-backed store for enrolment captures (ADR-0005).
+ *
+ * Reads are by resident only. There is no listing: a table of wards, occupations and
+ * photographs is not something to page through, and nothing in the application needs to.
+ */
+@Injectable()
+export class PrismaCaptureStore implements CaptureStore {
+  constructor(private prisma: PrismaService) {}
+
+  private toRecord = (r: any): CaptureRecord => ({
+    residentId: r.residentId,
+    attributes: (r.attributes ?? {}) as Record<string, string>,
+    ...(r.portrait && r.portraitMime
+      ? {
+          portrait: {
+            mime: r.portraitMime as PortraitMime,
+            data: r.portrait,
+            legalBasisRef: r.portraitLegalBasisRef ?? '',
+            capturedAt: (r.portraitCapturedAt ?? r.updatedAt).toISOString(),
+            capturedBy: r.portraitCapturedBy ?? r.updatedBy,
+          },
+        }
+      : {}),
+    updatedAt: r.updatedAt.toISOString(),
+    updatedBy: r.updatedBy,
+  });
+
+  async find(residentId: string): Promise<CaptureRecord | null> {
+    const r = await this.prisma.enrolmentCapture.findUnique({ where: { residentId } });
+    return r ? this.toRecord(r) : null;
+  }
+
+  /**
+   * One statement, so two corrections to different fields of the same resident both land.
+   *
+   * The merge is done by the database (`||` on the JSON column) against the row as it is
+   * when the statement runs. Reading the row, merging here and writing it back loses one of
+   * two concurrent corrections even inside a transaction, because each reads the row before
+   * the other has written: the store's own test does exactly that and caught it.
+   */
+  async upsert(
+    residentId: string,
+    change: { attributes?: Record<string, string>; portrait?: StoredPortrait },
+    by: string,
+    at: string,
+  ): Promise<CaptureRecord> {
+    const attributes = JSON.stringify(change.attributes ?? {});
+    const p = change.portrait;
+    const rows = await this.prisma.$queryRaw<any[]>`
+      INSERT INTO "EnrolmentCapture"
+        ("residentId", "attributes", "portrait", "portraitMime", "portraitLegalBasisRef",
+         "portraitCapturedAt", "portraitCapturedBy", "updatedAt", "updatedBy")
+      VALUES
+        (${residentId}, ${attributes}::jsonb, ${p?.data ?? null}, ${p?.mime ?? null},
+         ${p?.legalBasisRef ?? null}, ${p ? new Date(p.capturedAt) : null}, ${p?.capturedBy ?? null},
+         ${new Date(at)}, ${by})
+      ON CONFLICT ("residentId") DO UPDATE SET
+        "attributes" = "EnrolmentCapture"."attributes" || EXCLUDED."attributes",
+        "portrait" = COALESCE(EXCLUDED."portrait", "EnrolmentCapture"."portrait"),
+        "portraitMime" = COALESCE(EXCLUDED."portraitMime", "EnrolmentCapture"."portraitMime"),
+        "portraitLegalBasisRef" = COALESCE(EXCLUDED."portraitLegalBasisRef", "EnrolmentCapture"."portraitLegalBasisRef"),
+        "portraitCapturedAt" = COALESCE(EXCLUDED."portraitCapturedAt", "EnrolmentCapture"."portraitCapturedAt"),
+        "portraitCapturedBy" = COALESCE(EXCLUDED."portraitCapturedBy", "EnrolmentCapture"."portraitCapturedBy"),
+        "updatedAt" = EXCLUDED."updatedAt",
+        "updatedBy" = EXCLUDED."updatedBy"
+      RETURNING *`;
+    return this.toRecord(rows[0]);
+  }
+
+  async removePortrait(residentId: string, by: string, at: string): Promise<boolean> {
+    const removed = await this.prisma.enrolmentCapture.updateMany({
+      where: { residentId, portrait: { not: null } },
+      data: {
+        portrait: null,
+        portraitMime: null,
+        portraitLegalBasisRef: null,
+        portraitCapturedAt: null,
+        portraitCapturedBy: null,
+        updatedAt: new Date(at),
+        updatedBy: by,
+      },
+    });
+    return removed.count > 0;
+  }
+
+  async remove(residentId: string): Promise<boolean> {
+    const removed = await this.prisma.enrolmentCapture.deleteMany({ where: { residentId } });
+    return removed.count > 0;
+  }
+
+  async countPortraits(): Promise<number> {
+    return this.prisma.enrolmentCapture.count({ where: { portrait: { not: null } } });
   }
 }
 

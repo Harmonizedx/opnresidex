@@ -22,9 +22,13 @@ in a migrated record pretends the old register's checks were this system's check
 1. **Export the old register** to a flat extract: one row per person, with at least the national
    identifier (or whatever foundational identifier the old register keyed on), the demographic
    fields it holds, the residence unit it recorded, the date it first enrolled the person, and
-   the old record's own identifier. Leave out what this register will not hold: photographs,
-   biometric templates, and any origin or indigeneity field. Those stay in the old system or are
-   destroyed under the old system's retention rules; they do not cross.
+   the old record's own identifier. Leave out what this register will not hold: biometric
+   templates, and any origin or indigeneity field. Those stay in the old system or are
+   destroyed under the old system's retention rules; they do not cross. Photographs and local
+   fields (ward, polling unit, occupation) do not cross either unless the jurisdiction has
+   declared them under `enrolment.portrait` and `enrolment.attributes` (ADR-0005); where it
+   has, they are written through `PUT /residency/{residentId}/capture` once the person is
+   enrolled, and are held to the same declarations as a capture at the desk.
 
 2. **Decide the identity source.** Two options.
 

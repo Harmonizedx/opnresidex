@@ -470,6 +470,31 @@ model OidcStoredItem {
   @@index([expiresAt])
 }
 
+// What a jurisdiction's enrolment counter records beside the credential (ADR-0005).
+//
+// A table of its own on purpose. `Resident` is what issuance, verification, sign-in and the
+// statistics export are built from; nothing here is on it, so nothing here can reach a
+// credential, a relying party or an aggregate by being read along with the record.
+//
+// No row exists for a resident until a jurisdiction that declared attributes or a stored
+// portrait captures one. Erasing a resident deletes the row.
+model EnrolmentCapture {
+  residentId            String    @id
+  // Jurisdiction-declared local fields, keyed by the declared field code. Validated against
+  // the declarations when written; schemaless here.
+  attributes            Json      @default("{}")
+  // An identity-document photograph, kept only under `enrolment.portrait.mode: stored`.
+  // Base64 of a JPEG or PNG. Not a biometric template, and never matched against here.
+  portrait              String?
+  portraitMime          String?
+  // The legal basis in force when the photograph was stored. On the row, not looked up.
+  portraitLegalBasisRef String?
+  portraitCapturedAt    DateTime?
+  portraitCapturedBy    String?
+  updatedAt             DateTime
+  updatedBy             String
+}
+
 // A refused residency application.
 //
 // Recorded so a refusal is a decision somebody can be held to and an applicant can contest,

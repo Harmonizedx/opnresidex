@@ -249,6 +249,13 @@ Revisit when a second service exists.
   applicants learn the outcome from the officer or the status route. Applications nobody
   acts on are marked expired every `APPLICATION_EXPIRY_INTERVAL_SECONDS` (default 3600; 0
   disables it for deployments that sweep from cron).
+- Where a jurisdiction accepts a photograph (`enrolment.portrait.mode` other than `none`),
+  `POST /residency/issue` and `PUT /residency/{residentId}/capture` accept a request body
+  sized for the largest `portrait.maxBytes` any loaded configuration declares. Every other
+  route, and those two on a deployment where no jurisdiction accepts one, keep the default
+  100 kB limit. A reverse proxy in front must allow the same size on those two routes.
+  `idDocument.logo` is read once at start-up from beside the configuration; a missing file,
+  or a resident id source that cannot be built, stops the deployment starting.
 - An applicant with no foundational identifier is referred (`POST /residency/referrals`), and
   the residence evidence they brought is kept for `residency.referral.retainEvidenceDays`
   (default 180; `0` keeps none). Set `residency.referral.enrolmentPath` to where the
