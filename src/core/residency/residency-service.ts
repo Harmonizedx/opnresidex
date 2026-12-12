@@ -36,9 +36,12 @@ import {
   isTerminalCredentialStatus,
 } from '../credentials/credential-lifecycle';
 import {
+  NO_FOUNDATIONAL_IDENTITY,
   RefusalRecord,
   RefusalStore,
+  RetainedEvidence,
   generateRefusalReference,
+  withoutLapsedEvidence,
 } from './refusal';
 import { APPLICANT_SUBMITTER, automatedDecider, decisionModeFor } from './decision-mode';
 import { AssuranceRegistry } from '../assurance/registry';
@@ -214,6 +217,17 @@ export interface IssueResidencyRequest {
   binding?: ApplicantBinding;
   context?: Record<string, unknown>;
   /**
+   * The reference of an earlier referral (ADR-0016): this person came before with no
+   * foundational identifier, was referred, and has returned with one. The residence evidence
+   * kept from that visit is counted as if supplied now, beside anything in this request, and
+   * the referral is marked completed when a credential is issued.
+   *
+   * It contributes evidence of residence and nothing about identity: who the person is rests
+   * on this request's verification and binding, exactly as for anyone else. Ignored on the
+   * self-service channel, which carries no residence evidence at all.
+   */
+  referralReference?: string;
+  /**
    * Set only by `SelfEnrolmentService`: this request comes from an applicant, with no
    * operator (ADR-0019).
    *
@@ -259,6 +273,70 @@ export type StartAddressChecksResult =
   | { status: 'not_started'; reason: string; notStarted: AddressCheckRecord[] }
   /** The identity source wants another factor before it will verify. */
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } };
+
+/** A referred applicant brings a handful of documents, not a file. */
+const MAX_RETAINED_EVIDENCE = 10;
+
+/**
+ * One piece of evidence as a referral may keep it: the fields `ResidenceEvidence` defines and
+ * no others, each bounded.
+ *
+ * The request body is not shape-checked for evidence -- the engine judges evidence, the
+ * delivery layer only passes it on -- which is right for evidence that is evaluated and then
+ * dropped, and wrong for evidence that is stored about a person the register cannot name.
+ * Whatever else was sent with it is not kept, and neither is `source`, the field that says an
+ * outside authority answered.
+ */
+function retainableEvidence(ev: ResidenceEvidence): ResidenceEvidence {
+  const text = (v: unknown) => (typeof v === 'string' && v.length > 0 ? v.slice(0, 256) : undefined);
+  const out: ResidenceEvidence = { method: ev.method };
+  for (const key of ['adminUnit', 'reportedUnit', 'asOf', 'ref', 'since'] as const) {
+    const v = text(ev[key]);
+    if (v) out[key] = v;
+  }
+  if (text(ev.attesterType)) out.attesterType = ev.attesterType;
+  if (ev.address && Array.isArray(ev.address.lines)) {
+    out.address = {
+      ...ev.address,
+      lines: ev.address.lines.filter((l) => typeof l === 'string').slice(0, 8).map((l) => l.slice(0, 256)),
+    };
+  }
+  return out;
+}
+
+/** What a desk records for an applicant who has no foundational identifier (ADR-0016). */
+export type ReferralRequest = Pick<
+  IssueResidencyRequest,
+  | 'countryCode'
+  | 'subnationalUnit'
+  | 'residenceEvidence'
+  | 'address'
+  | 'residenceSince'
+  | 'intentToReside'
+  | 'residenceMode'
+  | 'decidedBy'
+>;
+
+export type ReferralResult =
+  | {
+      /**
+       * Recorded and counted. No person record exists and no credential was issued: the
+       * register cannot enrol this person until the identifier exists.
+       */
+      status: 'referred';
+      reason: typeof NO_FOUNDATIONAL_IDENTITY;
+      /** What the applicant brings back, with the identifier, to complete the enrolment. */
+      reference: string;
+      appealPath: string;
+      /** Where the identifier is obtained, when the jurisdiction has said. */
+      enrolmentPath?: string;
+      /** Until when the evidence brought today is kept. Absent when none is. */
+      evidenceRetainedUntil?: string;
+    }
+  /** The request named a unit this jurisdiction has not declared. Nothing is recorded. */
+  | { status: 'rejected'; reason: string }
+  /** The deployment wired no refusal store, so there is nowhere to record a referral. */
+  | { status: 'unavailable'; reason: 'REFERRALS_NOT_RECORDED' };
 
 export type IssueResidencyResult =
   | {
@@ -390,6 +468,90 @@ export class ResidencyService {
     if (subjectRef) record.subjectRef = subjectRef;
     await this.refusals.save(record);
     return { status: 'rejected', reason, reference: record.reference, appealPath, ...stage };
+  }
+
+  /**
+   * Refer an applicant who has no foundational identifier (ADR-0016).
+   *
+   * Nothing is verified, because there is nothing to verify, and so no person record is
+   * created and no credential issued. What is written is a refusal of its own class: the
+   * reason, the unit, who took it, how it is contested, where the identifier is obtained, and
+   * the residence evidence the person brought -- held against the reference alone, for the
+   * period the jurisdiction set, so that `issue()` can count it when they return.
+   *
+   * The evidence is filtered exactly as `issue()` filters a desk's: an answer only an outside
+   * authority can give is discarded, and so is the `source` field that would claim one.
+   */
+  async refer(cfg: CountryConfig, req: ReferralRequest): Promise<ReferralResult> {
+    const unitRejection = validateSubnationalUnit(cfg, req.subnationalUnit);
+    if (unitRejection) return { status: 'rejected', reason: unitRejection };
+    if (!this.refusals) return { status: 'unavailable', reason: 'REFERRALS_NOT_RECORDED' };
+
+    const now = new Date();
+    const retainDays = cfg.residency.referral.retainEvidenceDays;
+    const evidence: RetainedEvidence = {};
+    const supplied = (req.residenceEvidence ?? [])
+      .filter((ev) => ev && ev.method in DEFAULT_METHOD_CEILING && !AUTHORITY_ONLY_METHODS.includes(ev.method))
+      .slice(0, MAX_RETAINED_EVIDENCE)
+      .map(retainableEvidence);
+    if (supplied.length > 0) evidence.residenceEvidence = supplied;
+    if (req.address) evidence.address = req.address;
+    if (req.residenceSince) evidence.residenceSince = req.residenceSince;
+    if (req.intentToReside != null) evidence.intentToReside = req.intentToReside;
+    if (req.residenceMode) evidence.residenceMode = req.residenceMode;
+    const retain = retainDays > 0 && Object.keys(evidence).length > 0;
+    const evidenceExpiresAt = retain
+      ? new Date(now.getTime() + retainDays * 86_400_000).toISOString()
+      : undefined;
+
+    const appealPath = cfg.credential.appealPath ?? APPEAL_PATH_UNDECLARED;
+    const enrolmentPath = cfg.residency.referral.enrolmentPath;
+    const record: RefusalRecord = {
+      reference: generateRefusalReference((n) => randomBytes(n)),
+      countryCode: cfg.countryCode,
+      subnationalUnit: req.subnationalUnit,
+      reason: NO_FOUNDATIONAL_IDENTITY,
+      // The rule decided: no identifier, no record. The officer recorded that the person has
+      // none and exercised no judgement about them, so the officer is the submitter.
+      decidedBy: automatedDecider(this.policyVersionFor(cfg)),
+      submittedBy: req.decidedBy,
+      appealPath,
+      humanReviewPath: cfg.residency.humanReview?.path,
+      reviewStatus: 'none',
+      refusedAt: now.toISOString(),
+      referral: {
+        ...(enrolmentPath ? { enrolmentPath } : {}),
+        ...(retain ? { evidence, evidenceExpiresAt } : {}),
+      },
+    };
+    await this.refusals.save(record);
+    return {
+      status: 'referred',
+      reason: NO_FOUNDATIONAL_IDENTITY,
+      reference: record.reference,
+      appealPath,
+      ...(enrolmentPath ? { enrolmentPath } : {}),
+      ...(evidenceExpiresAt ? { evidenceRetainedUntil: evidenceExpiresAt } : {}),
+    };
+  }
+
+  /**
+   * What an earlier referral contributes to this enrolment, or why it contributes nothing.
+   *
+   * A reference that names no referral, or one already used, is a mistake in the request and
+   * not a decision about the person, so it is returned as a reason and not recorded as a
+   * refusal. A referral whose evidence has lapsed is still a valid referral: the enrolment
+   * goes ahead on what this request carries, and completes it.
+   */
+  private async referralFor(
+    reference: string,
+  ): Promise<{ ok: true; evidence?: RetainedEvidence } | { ok: false; reason: string }> {
+    const found = await this.refusals?.findByReference(reference);
+    if (!found || found.reason !== NO_FOUNDATIONAL_IDENTITY || !found.referral) {
+      return { ok: false, reason: 'REFERRAL_NOT_FOUND' };
+    }
+    if (found.referral.completedAt) return { ok: false, reason: 'REFERRAL_ALREADY_COMPLETED' };
+    return { ok: true, evidence: withoutLapsedEvidence(found, new Date().toISOString()).referral?.evidence };
   }
 
   /**
@@ -649,6 +811,29 @@ export class ResidencyService {
     if (unitRejection) return this.refuseBeforeOwnership(cfg, req, unitRejection);
 
     const selfService = req.channel === 'self_service';
+
+    // 0b. A person returning from a referral (ADR-0016) brings back the evidence they left.
+    //
+    // It is merged into the request here, ahead of everything, so that from this point it is
+    // treated exactly as evidence the desk supplied today: reconciled to the claimed unit,
+    // held to the same ceilings and recency rule, and able to fail them. What the request
+    // itself states takes precedence where the two say different things.
+    const referralReference = selfService ? undefined : req.referralReference;
+    if (referralReference) {
+      const referral = await this.referralFor(referralReference);
+      if (!referral.ok) return { status: 'rejected', reason: referral.reason };
+      const kept = referral.evidence;
+      if (kept) {
+        req = {
+          ...req,
+          residenceEvidence: [...(kept.residenceEvidence ?? []), ...(req.residenceEvidence ?? [])],
+          address: req.address ?? kept.address,
+          residenceSince: req.residenceSince ?? kept.residenceSince,
+          intentToReside: req.intentToReside ?? kept.intentToReside,
+          residenceMode: req.residenceMode ?? kept.residenceMode,
+        };
+      }
+    }
 
     // 1-3. Verify against the identity source, hold the result to the assurance floor, and
     //      establish that the applicant owns the identity. See `verifyAndBind`.
@@ -966,6 +1151,12 @@ export class ResidencyService {
         : {}),
     };
     await this.store.save(record);
+
+    // The referral this enrolment came from is closed, and the evidence kept for it removed:
+    // it is on the person's record now and has no reason to exist twice.
+    if (referralReference) {
+      await this.refusals?.completeReferral(referralReference, new Date().toISOString());
+    }
 
     // The foundational identifier is the person's first link. Recorded with the verification
     // as its evidence, and by whoever (or whatever ruleset) decided the issuance, so the

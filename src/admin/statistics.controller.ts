@@ -8,6 +8,7 @@ import {
   requireOperator,
 } from '../common/operator.guard';
 import { operatorActor } from '../core/operator/operator';
+import { publishableReferrals } from '../core/residency/refusal';
 import {
   aggregateResidency,
   project,
@@ -68,13 +69,20 @@ export class StatisticsController {
     // number a card-distribution programme most needs from its register. JSON only; the CSV
     // is the per-cell resident table and stays so.
     const deliveries = format === 'json' ? await this.platform.getDeliveries().counts() : undefined;
+    // Applicants referred because they have no foundational identifier (ADR-0016), by unit,
+    // and how many of them later enrolled: the people the register is not yet reaching. Under
+    // the same small-cell rule as the resident table. JSON only, as above.
+    const referrals =
+      format === 'json'
+        ? publishableReferrals(await this.platform.getRefusalStore().referralCounts(), this.threshold())
+        : undefined;
     await this.platform.getAudit().record({
       action: 'admin.read',
       actor: operatorActor(requireOperator(req)),
       outcome: 'success',
       metadata: { view: 'statistics', format },
     });
-    return deliveries ? { ...stats, deliveries } : stats;
+    return deliveries && referrals ? { ...stats, deliveries, referrals } : stats;
   }
 
   @Get('statistics')

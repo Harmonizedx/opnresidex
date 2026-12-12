@@ -2001,6 +2001,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/residency/referrals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refer an applicant who has no foundational identifier
+         * @description The register is keyed on a verified identifier, so a person without one cannot be enrolled. This records that they came: a refusal of its own class, `NO_FOUNDATIONAL_IDENTITY`, with a reference, the appeal path and where the identifier is obtained (`residency.referral.enrolmentPath`). No person record is created and no credential is issued.
+         *
+         *     The residence evidence the applicant brought is kept against the reference alone, for `residency.referral.retainEvidenceDays` (default 180; `0` keeps none), so that it need not be gathered again. Only the fields evidence defines are kept, an answer only an outside authority can give is discarded, and nothing that names the person is stored. When the person returns with an identifier, `POST /residency/issue` with `referralReference` counts the kept evidence and completes the referral.
+         *
+         *     Referrals are counted by unit on `GET /admin/statistics`. Requires the `registrar` role.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ReferralRequest"];
+                };
+            };
+            responses: {
+                /** @description The referral, to hand to the applicant */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReferralResult"];
+                    };
+                };
+                /** @description An undeclared property, or a unit this jurisdiction has not declared (`UNKNOWN_SUBNATIONAL_UNIT`, `INVALID_SUBNATIONAL_UNIT`). Nothing is recorded. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No config for the country */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The deployment has no refusal store */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/residency/refusals/{reference}": {
         parameters: {
             query?: never;
@@ -4916,6 +4998,17 @@ export interface paths {
                                     [key: string]: number;
                                 };
                             };
+                            /** @description Applicants referred because they have no foundational identifier, by unit, and how many of them later enrolled. Counts only, under the same threshold: a unit with fewer referrals than it is withheld, and then so is the total. Present on the JSON report; absent from the CSV. */
+                            referrals?: {
+                                total: number | null;
+                                units: {
+                                    countryCode: string;
+                                    subnationalUnit: string;
+                                    referred: number | null;
+                                    completed: number | null;
+                                    suppressed: boolean;
+                                }[];
+                            };
                             /** @description Null when the total is itself below the threshold, which is exactly the case where publishing it would undo the cell suppression. */
                             totalResidents: number | null;
                             countries: number;
@@ -7632,7 +7725,43 @@ export interface components {
             addressVerification?: components["schemas"]["AddressCheck"];
             /** @description The applicant's contact number. Only an E.164 value (`+` followed by 7-15 digits) is kept; anything else passes validation and is silently discarded. Stored as a hash for USSD matching, and as ciphertext only under `contactDirectory.mode: encrypted`. Never written to the credential, the audit log or any response. */
             phone?: string;
+            /** @description The reference of an earlier referral for this person (`POST /residency/referrals`). The residence evidence kept from that visit is counted beside whatever this request carries, under the same policy, and the referral is marked completed when a credential is issued. It contributes nothing about identity. A reference that names no open referral returns `rejected` with `REFERRAL_NOT_FOUND` or `REFERRAL_ALREADY_COMPLETED`, and no refusal is recorded for it. */
+            referralReference?: string;
             offline?: boolean;
+        };
+        /** @description An applicant with no foundational identifier. There is deliberately no identifier, name or contact field: the register cannot verify this person and keeps nothing that says who they are. */
+        ReferralRequest: {
+            /** @example NG */
+            countryCode: string;
+            /** @example KD */
+            subnationalUnit: string;
+            /** @description What the applicant brought. Kept only in the fields evidence defines, each bounded; evidence of a method only an outside authority can give is discarded. */
+            residenceEvidence?: components["schemas"]["ResidenceEvidence"][];
+            /** Format: date */
+            residenceSince?: string;
+            intentToReside?: boolean;
+            /** @enum {string} */
+            residenceMode?: "dwelling" | "reference_address" | "no_fixed_abode";
+            address?: components["schemas"]["ResidenceAddress"];
+        };
+        ReferralResult: {
+            /** @enum {string} */
+            status: "referred";
+            /** @enum {string} */
+            reason: "NO_FOUNDATIONAL_IDENTITY";
+            /**
+             * @description What the applicant brings back, with the identifier, to complete the enrolment.
+             * @example REF-7K3Q-9M2P-4XWZ-A1BC-D5EF
+             */
+            reference: string;
+            appealPath: string;
+            /** @description Where the identifier is obtained. Present when the jurisdiction declares it. */
+            enrolmentPath?: string;
+            /**
+             * Format: date-time
+             * @description Until when the evidence brought today is kept. Absent when none is.
+             */
+            evidenceRetainedUntil?: string;
         };
         /** @description A discriminated union on `status`. `issued` carries `residentId`, `credentialJwt` and the full `record`; `exists` carries `residentId` and `record`; `challenge` carries only `challenge`; `rejected` carries `reason` and, when the deployment keeps refusals, `reference` and `appealPath`. */
         IssueResult: {
@@ -9079,6 +9208,28 @@ export interface components {
             reviewNote?: string;
             /** Format: date-time */
             refusedAt: string;
+            /** @description Present only when `reason` is `NO_FOUNDATIONAL_IDENTITY`: the applicant had no foundational identifier and was referred. */
+            referral?: {
+                /** @description Where the identifier is obtained. */
+                enrolmentPath?: string;
+                /** @description The residence evidence the applicant brought. Absent when the jurisdiction keeps none, once `evidenceExpiresAt` has passed, and once it has been used. */
+                evidence?: {
+                    residenceEvidence?: components["schemas"]["ResidenceEvidence"][];
+                    address?: components["schemas"]["ResidenceAddress"];
+                    /** Format: date */
+                    residenceSince?: string;
+                    intentToReside?: boolean;
+                    /** @enum {string} */
+                    residenceMode?: "dwelling" | "reference_address" | "no_fixed_abode";
+                };
+                /** Format: date-time */
+                evidenceExpiresAt?: string;
+                /**
+                 * Format: date-time
+                 * @description When an enrolment was completed from this referral.
+                 */
+                completedAt?: string;
+            };
         };
         RefusalReviewRequest: {
             /**

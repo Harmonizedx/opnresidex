@@ -8,6 +8,7 @@ import {
   Param,
   Post,
   Req,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -27,6 +28,7 @@ import {
   MergeResidentsDto,
   ReconcileDto,
   RecordReviewDto,
+  ReferDto,
   RelinkIdentityDto,
   ResolveDisputeDto,
   TransitionRelationshipDto,
@@ -34,6 +36,7 @@ import {
   CredentialDeliveryDto,
 } from './dto/residency.dto';
 import { LinkOutcome } from '../core/identity/identity-link';
+import { withoutLapsedEvidence } from '../core/residency/refusal';
 import { AuditAction } from '../core/audit/audit-log';
 import { observeIssuance } from '../observability/metrics';
 
@@ -110,6 +113,7 @@ export class ResidencyController {
       residenceMode: body.residenceMode,
       address: body.address,
       addressVerification: body.addressVerification,
+      referralReference: body.referralReference,
       // ORCS §4.3 decision provenance: the record names the operator who actually decided,
       // not a generic marker. The audit entry below names the same actor.
       decidedBy: operatorActor(operator),
@@ -346,6 +350,61 @@ export class ResidencyController {
   }
 
   /**
+   * Refer an applicant who has no foundational identifier (ADR-0016).
+   *
+   * The register is keyed on a verified identifier, so this person cannot be enrolled today.
+   * The referral is what they are given instead of nothing: a reference, where the identifier
+   * is obtained, how the decision is contested, and the assurance that the residence evidence
+   * they brought is kept until the stated date. When they return, `POST /residency/issue`
+   * with `referralReference` completes the enrolment from it.
+   *
+   * No person record is created and nothing identifying is stored, which is why the audit
+   * entry has no target and the reference is not written to it.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Post('referrals')
+  async refer(@Req() req: RequestWithOperator, @Body() body: ReferDto) {
+    const operator = requireOperator(req);
+    const cfg = this.platform.getConfig(body.countryCode);
+    if (!cfg) throw new NotFoundException(`No config for country ${body.countryCode}`);
+
+    const result = await this.platform.getResidency().refer(cfg, {
+      countryCode: body.countryCode,
+      subnationalUnit: body.subnationalUnit,
+      residenceEvidence: body.residenceEvidence,
+      address: body.address,
+      residenceSince: body.residenceSince,
+      intentToReside: body.intentToReside,
+      residenceMode: body.residenceMode,
+      decidedBy: operatorActor(operator),
+    });
+    if (result.status === 'rejected') throw new BadRequestException({ error: result.reason });
+    if (result.status === 'unavailable') throw new ServiceUnavailableException({ error: result.reason });
+
+    // Counted beside refusals on the dashboard, under its own reason: no credential issued.
+    observeIssuance({
+      status: 'rejected',
+      reason: result.reason,
+      unit: body.subnationalUnit,
+      unitIsDeclared: cfg.subnationalUnits.some((u) => u.code === body.subnationalUnit),
+    });
+
+    await this.platform.getAudit().record({
+      action: 'residency.refer',
+      actor: operatorActor(operator),
+      countryCode: cfg.countryCode,
+      outcome: 'success',
+      metadata: {
+        subnationalUnit: body.subnationalUnit,
+        reason: result.reason,
+        evidenceRetained: result.evidenceRetainedUntil != null,
+      },
+    });
+    return result;
+  }
+
+  /**
    * Look up a refused application by the reference the applicant was given.
    *
    * Operator-guarded, and the reference is the lookup key rather than a person's name or
@@ -358,7 +417,8 @@ export class ResidencyController {
   async refusal(@Param('reference') reference: string) {
     const record = await this.platform.getRefusalStore().findByReference(reference);
     if (!record) throw new NotFoundException('Unknown refusal reference');
-    return record;
+    // Evidence kept for a referral is not shown past its date, swept or not.
+    return withoutLapsedEvidence(record, new Date().toISOString());
   }
 
   /**

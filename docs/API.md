@@ -47,6 +47,18 @@ Both routes require an authenticated operator (`registrar`; `admin` satisfies it
 - `GET /residency/refusals/{reference}` — why an application was refused, by whom, and how to
   appeal. Looked up by the applicant's reference, never by name or number, so refusals cannot
   be enumerated. **Requires an operator** (`registrar`).
+- `POST /residency/referrals` `{ countryCode, subnationalUnit, residenceEvidence?, address?,
+  residenceSince?, intentToReside?, residenceMode? }` — refer an applicant who has **no
+  foundational identifier**. They cannot be enrolled, so this records that they came: a
+  refusal with reason `NO_FOUNDATIONAL_IDENTITY`, returning `{ status: "referred", reference,
+  appealPath, enrolmentPath?, evidenceRetainedUntil? }`. No person record is created. The
+  residence evidence they brought is kept against the reference alone, with nothing that names
+  them, for `residency.referral.retainEvidenceDays` (default 180; `0` keeps none);
+  `residency.referral.enrolmentPath` says where the identifier is obtained. When the person
+  returns, send `referralReference` on `POST /residency/issue`: the kept evidence is counted
+  under the same policy as any other, and the referral is completed. One referral completes
+  one enrolment. Referrals and completions are counted by unit on `GET /admin/statistics`.
+  **Requires an operator** (`registrar`). [ADR-0016](adr/0016-applicants-without-a-foundational-identifier.md).
 - `GET /residency/{residentId}/credential` — the credential's lifecycle status: why it was
   revoked or suspended, by whom, when, and how the holder appeals.
 - `POST /residency/{residentId}/credential/transition` `{ status, reason, appealPath,

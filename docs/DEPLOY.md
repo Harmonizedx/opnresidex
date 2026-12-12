@@ -249,6 +249,12 @@ Revisit when a second service exists.
   applicants learn the outcome from the officer or the status route. Applications nobody
   acts on are marked expired every `APPLICATION_EXPIRY_INTERVAL_SECONDS` (default 3600; 0
   disables it for deployments that sweep from cron).
+- An applicant with no foundational identifier is referred (`POST /residency/referrals`), and
+  the residence evidence they brought is kept for `residency.referral.retainEvidenceDays`
+  (default 180; `0` keeps none). Set `residency.referral.enrolmentPath` to where the
+  identifier is obtained, or the applicant is told only how to appeal. Lapsed evidence is
+  never read; it is removed from storage every `REFERRAL_EVIDENCE_PURGE_INTERVAL_SECONDS`
+  (default 3600; 0 disables it for deployments that sweep from cron).
 - If a jurisdiction enables self-enrolment (`enrolment.selfService.enabled`), it adds the
   only routes that create a residency with no operator credential. Before switching it on:
   set `TRUSTED_PROXY_HOPS` correctly, because those routes are limited per client address

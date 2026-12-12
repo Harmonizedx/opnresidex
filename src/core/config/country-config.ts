@@ -374,6 +374,29 @@ const residencySchema = z.object({
       withinDays: z.number().int().positive().optional(),
     })
     .optional(),
+  /**
+   * The applicant with no foundational identifier at all (ADR-0016).
+   *
+   * Such a person cannot be enrolled: the register is keyed on a verified identifier. What a
+   * desk can do is refer them, which records the referral, counts it, and keeps the residence
+   * evidence they brought so that it need not be gathered again when they return.
+   */
+  referral: z
+    .object({
+      /**
+       * Where the foundational identifier is obtained: the nearest enrolment centre, its
+       * hours, what to bring. Shown to the applicant. Only the jurisdiction knows it.
+       */
+      enrolmentPath: z.string().min(1).optional(),
+      /**
+       * How long the evidence a referred applicant brought is kept. It is held against the
+       * referral reference alone, with nothing that names the person, and is removed when
+       * used or when this period ends. `0` keeps none: the referral is still recorded and
+       * counted, and the applicant brings the evidence again.
+       */
+      retainEvidenceDays: z.number().int().min(0).max(1825).default(180),
+    })
+    .default({ retainEvidenceDays: 180 }),
 });
 
 const credentialSchema = z.object({

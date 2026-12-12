@@ -82,8 +82,9 @@ in a migrated record pretends the old register's checks were this system's check
 - **A fresh residence check.** The evidence is the old register's word, dated to the old
   enrolment, capped at the configured ceiling. A verifier reading the credential sees that.
 - **Children without an identifier.** The pipeline is foundational-first. A child in the old
-  register without a national identifier cannot be migrated as a residency record today; see
-  ADR-0016 for the proposed referral path, and count them.
+  register without a national identifier cannot be migrated as a residency record. Refer them
+  (`POST /residency/referrals`, ADR-0016): the referral is counted by unit and keeps their
+  residence evidence for when the identifier exists.
 - **Biometrics.** They do not cross. If the old register's card scheme depends on them, that
   scheme keeps them, and this register holds the credential.
 

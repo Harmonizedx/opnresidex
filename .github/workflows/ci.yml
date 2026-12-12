@@ -252,6 +252,12 @@ jobs:
       - name: Enrolment applications (no lookup on submit, officer decides, Nigeria profile loads)
         run: npm run smoke:applications
 
+      # A person with no foundational identifier is referred, and the referral keeps evidence
+      # about somebody the register cannot name. What it keeps, for how long, and that one
+      # referral completes one enrolment are the properties this holds (ADR-0016).
+      - name: Referral without a foundational identifier
+        run: npm run smoke:referral
+
       # The four suites below existed and passed, but ran only under `npm test` -- no CI step
       # referenced them, so nothing gated them on a pull request. That is 136 assertions of
       # coverage the build was not enforcing, on the two areas least able to afford it:

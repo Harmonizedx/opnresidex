@@ -77,7 +77,7 @@ import {
   presentationHashOf,
 } from '../src/core/residency/arrival-notice';
 import { buildDefaultAssuranceRegistry } from '../src/core/assurance/profiles';
-import { InMemoryRefusalStore } from '../src/core/residency/refusal';
+import { InMemoryRefusalStore, NO_FOUNDATIONAL_IDENTITY } from '../src/core/residency/refusal';
 import { InMemoryDeliveryStore } from '../src/core/credentials/delivery';
 import { AuditLog, InMemoryAuditStore } from '../src/core/audit/audit-log';
 import { accessLogFor } from '../src/core/audit/access-log';
@@ -1108,13 +1108,20 @@ async function main() {
   //     a human review path, rather than silently nothing.
   // ---------------------------------------------------------------------------
   //
-  // The MOCK source verifies even last digits only, so an odd one stands in for the person
-  // whose national identifier does not resolve. What is asserted: the decision is recorded,
-  // carries a reference the person can quote, names the reason, and names where they are
-  // heard. What is NOT yet true, and keeps this PARTIAL: there is no path to a residency
-  // record for a person with no foundational identifier at all -- the pipeline is
-  // foundational-first, and the ADR deciding whether an attested-only record exists, and what
-  // it would certify, has not been written.
+  // Two people are meant here, and both are asserted.
+  //
+  // The first has an identifier that does not verify. The MOCK source verifies even last
+  // digits only, so an odd one stands in for them. Asserted: the decision is recorded, carries
+  // a reference the person can quote, names the reason, and names where they are heard.
+  //
+  // The second has no identifier at all, so there is nothing to verify (ADR-0016). Asserted:
+  // they are referred under a reason of its own, told where the identifier is obtained, and
+  // the residence evidence they brought is kept against the reference with nothing that names
+  // them; the referral is counted by unit; and when they return with an identifier the
+  // enrolment is completed from what was kept, which then removes it.
+  //
+  // What this does NOT assert, because it is not built: a credential for a person who will
+  // never have an identifier. ADR-0016 leaves that to a jurisdiction's own declaration.
   const noId = await project.issue(pcfg, {
     countryCode: 'NG', subnationalUnit: 'KD', identifiers: { nin: '12345678901' },
     residenceEvidence: [{ method: 'authority_attestation', reportedUnit: 'KD', attesterType: 'ward_officer' }],
@@ -1123,16 +1130,65 @@ async function main() {
   const refusalRecord = refusalRef ? await projectRefusals.findByReference(refusalRef) : null;
   const decisionRecorded = noId.status === 'rejected' && !!refusalRef && !!refusalRecord && !!refusalRecord.reason;
   const reviewPathNamed = noId.status === 'rejected' && !!noId.appealPath && !/UNDECLARED/i.test(noId.appealPath);
+
+  const referralCfg = projectCfg({
+    residency: {
+      minAssurance: 'verified',
+      residence: { required: true, targetLevel: 'RAL2', acceptedMethods: ['authority_attestation'], unitMatchRequired: true },
+      referral: { enrolmentPath: 'NIMC enrolment centre, Kaduna' },
+    },
+  });
+  const personsBefore = (await projectStore.list({ limit: 1, offset: 0 })).total;
+  const referred = await project.refer(referralCfg, {
+    countryCode: 'NG', subnationalUnit: 'KD',
+    residenceEvidence: [{ method: 'authority_attestation', reportedUnit: 'KD', attesterType: 'ward_officer' }],
+  });
+  const referralRef = referred.status === 'referred' ? referred.reference : undefined;
+  const referralRecord = referralRef ? await projectRefusals.findByReference(referralRef) : null;
+  const referralRecorded =
+    referred.status === 'referred' &&
+    referralRecord?.reason === NO_FOUNDATIONAL_IDENTITY &&
+    !/UNDECLARED/i.test(referred.appealPath) &&
+    referred.enrolmentPath === 'NIMC enrolment centre, Kaduna';
+  const evidenceKept =
+    referralRecord?.referral?.evidence?.residenceEvidence?.[0]?.method === 'authority_attestation' &&
+    !!referralRecord.referral.evidenceExpiresAt &&
+    referralRecord.subjectRef === undefined;
+  const noPersonCreated = (await projectStore.list({ limit: 1, offset: 0 })).total === personsBefore;
+  const kdCount = (await projectRefusals.referralCounts('NG')).find((c) => c.subnationalUnit === 'KD');
+  const referralCounted = kdCount?.referred === 1 && kdCount.completed === 0;
+  // The return visit: an identifier that verifies, the reference, and no evidence resupplied.
+  const completed = referralRef
+    ? await project.issue(referralCfg, {
+        countryCode: 'NG', subnationalUnit: 'KD', identifiers: { nin: '12345678960' },
+        binding: { method: 'attended_comparison' }, referralReference: referralRef,
+      })
+    : undefined;
+  const afterCompletion = referralRef ? await projectRefusals.findByReference(referralRef) : null;
+  const completedFromReferral =
+    completed?.status === 'issued' &&
+    !!afterCompletion?.referral?.completedAt &&
+    afterCompletion.referral.evidence === undefined &&
+    (await projectRefusals.referralCounts('NG')).find((c) => c.subnationalUnit === 'KD')?.completed === 1;
+
+  const refusalHalf = decisionRecorded && reviewPathNamed;
+  const referralHalf = referralRecorded && evidenceKept && noPersonCreated && referralCounted && completedFromReferral;
   record(
     10,
     'An applicant without a verifiable foundational identity reaches a recorded, appealable decision',
-    decisionRecorded && reviewPathNamed ? 'PARTIAL' : 'FAIL',
-    decisionRecorded && reviewPathNamed
-      ? `the refusal is recorded under reference ${refusalRef} with reason ${refusalRecord?.reason} and the ` +
-        `jurisdiction's appeal path; what does not exist is any route to a residency record for a person ` +
-        `with no foundational identifier at all, which the ADR on applicants without a foundational ID must decide`
-      : `decision recorded: ${decisionRecorded}; review path named: ${reviewPathNamed}`,
-    'G-15',
+    refusalHalf && referralHalf ? 'PASS' : refusalHalf ? 'PARTIAL' : 'FAIL',
+    refusalHalf && referralHalf
+      ? `an identifier that does not verify is refused under a reference with reason ${refusalRecord?.reason} and the ` +
+        `jurisdiction's appeal path; a person with no identifier at all is referred under ${NO_FOUNDATIONAL_IDENTITY} ` +
+        `with where it is obtained, creates no person record, is counted by unit, and has the evidence they brought ` +
+        `kept against the reference with no identifier beside it; returning with an identifier, the enrolment is ` +
+        `completed from that evidence and the kept copy is removed. No credential exists for a person who will ` +
+        `never hold an identifier: that is a jurisdiction's declaration and is not built`
+      : `decision recorded: ${decisionRecorded}; review path named: ${reviewPathNamed}; referral recorded: ` +
+        `${referralRecorded}; evidence kept without an identifier: ${evidenceKept}; no person created: ` +
+        `${noPersonCreated}; counted: ${referralCounted}; completed on return: ${completedFromReferral}` +
+        (completed?.status === 'rejected' ? ` (${completed.reason})` : ''),
+    refusalHalf && referralHalf ? undefined : 'G-15',
   );
 
   // ---------------------------------------------------------------------------

@@ -218,6 +218,47 @@ async function main() {
   check('  their note survives', reviewed?.reviewNote === 'Number mistyped at the desk');
   check('  and it is found by tokenized subject too', (await refusals.listBySubjectRef('tok_refused')).length === 1);
 
+  console.log('\na referral keeps evidence, is counted, and is completed once (ADR-0016):');
+  const referral = (reference: string, unit: string, expires: string): RefusalRecord => ({
+    reference,
+    countryCode: 'NG',
+    subnationalUnit: unit,
+    reason: 'NO_FOUNDATIONAL_IDENTITY',
+    decidedBy: 'automated:sha256:cafebabe',
+    submittedBy: 'operator:Desk-3',
+    appealPath: 'Appeals office',
+    reviewStatus: 'none',
+    refusedAt: '2026-03-05T00:00:00.000Z',
+    referral: {
+      enrolmentPath: 'Enrolment centre, Katsina',
+      evidence: {
+        residenceEvidence: [{ method: 'authority_attestation', reportedUnit: unit, attesterType: 'ward_officer' }],
+        residenceSince: '2019-04-01',
+      },
+      evidenceExpiresAt: expires,
+    },
+  });
+  await refusals.save(referral('REF-1111-2222-3333-4444-5555', 'KT', '2026-09-01T00:00:00.000Z'));
+  await refusals.save(referral('REF-1111-2222-3333-4444-6666', 'KT', '2026-04-01T00:00:00.000Z'));
+  const rr = await refusals.findByReference('REF-1111-2222-3333-4444-5555');
+  check('the referral loads with its enrolment path', rr?.referral?.enrolmentPath === 'Enrolment centre, Katsina');
+  check('  the kept evidence survives the JSON column', rr?.referral?.evidence?.residenceEvidence?.[0]?.attesterType === 'ward_officer');
+  check('  and what the applicant declared', rr?.referral?.evidence?.residenceSince === '2019-04-01');
+  check('  the expiry survives', rr?.referral?.evidenceExpiresAt === '2026-09-01T00:00:00.000Z');
+  check('an ordinary refusal has no referral half', rf?.referral === undefined);
+  const before = (await refusals.referralCounts('ng')).find((c) => c.subnationalUnit === 'KT');
+  check('two are counted in the unit, none completed', before?.referred === 2 && before.completed === 0);
+  check('a sweep removes only what has lapsed', (await refusals.purgeLapsedEvidence('2026-05-01T00:00:00.000Z')) === 1);
+  const lapsed = await refusals.findByReference('REF-1111-2222-3333-4444-6666');
+  check('  the lapsed evidence is a database NULL, and the referral remains', !!lapsed && lapsed.referral?.evidence === undefined);
+  check('  the other keeps its evidence', !!(await refusals.findByReference('REF-1111-2222-3333-4444-5555'))?.referral?.evidence);
+  const done = await refusals.completeReferral('REF-1111-2222-3333-4444-5555', '2026-05-02T00:00:00.000Z');
+  check('completing marks it and removes the evidence', done?.referral?.completedAt === '2026-05-02T00:00:00.000Z' && done.referral.evidence === undefined);
+  check('  a second completion is refused', (await refusals.completeReferral('REF-1111-2222-3333-4444-5555', '2026-05-03T00:00:00.000Z')) === null);
+  check('  an ordinary refusal cannot be completed', (await refusals.completeReferral(refusal.reference, '2026-05-03T00:00:00.000Z')) === null);
+  const after = (await refusals.referralCounts()).find((c) => c.subnationalUnit === 'KT');
+  check('the count now shows one completed of two', after?.referred === 2 && after.completed === 1);
+
   console.log('\nOIDC provider state survives, including the consumed marker:');
   const now = new Date();
   await oidc.upsert({
