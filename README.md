@@ -5,6 +5,7 @@ November 2026; some technical names keep the old one, and [`CHANGELOG.md`](CHANG
 which.
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Harmonizedx/opnresidex/badge)](https://scorecard.dev/viewer/?uri=github.com/Harmonizedx/opnresidex)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18035/badge)](https://www.bestpractices.dev/projects/18035)
 
 **Having a national ID is not the same as being able to prove where you live — and public
 services are delivered where you live.**
