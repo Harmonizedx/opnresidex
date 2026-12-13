@@ -266,6 +266,13 @@ jobs:
       - name: Referral without a foundational identifier
         run: npm run smoke:referral
 
+      # An officer may raise an enrolled resident's residence level, and that replaces a
+      # credential. This gates the properties that make it safe: nothing changes unless the
+      # level rises, the replaced credential's bit is set, the person is otherwise who and
+      # where they were, and of two officers at once one credential stands (ADR-0021 s.6).
+      - name: Residence evidence added after enrolment
+        run: npm run smoke:add-evidence
+
       # What a counter captures beside the credential must never reach it. This asserts that
       # against issued credentials in both formats and against the statistics projection,
       # and that a printed document's QR is the credential and verifies offline (ADR-0005).

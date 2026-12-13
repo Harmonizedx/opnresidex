@@ -20,6 +20,14 @@ import { ResidenceAddress } from '../proofing/address';
  * other jurisdictions belong to those jurisdictions and arrive here as credentials to
  * verify, never as records to hold.
  */
+/** A credential a record no longer names as current, and how it ended. */
+export interface SupersededCredential {
+  credentialId: string;
+  /** Its own status-list index. Never reissued: its bit stays set. */
+  statusListIndex: number;
+  status: CredentialStatusRecord;
+}
+
 export interface ResidentRecord {
   id: string; // internal uuid
   residentId: ResidentId; // human-facing id, branded so it cannot be swapped for another
@@ -87,6 +95,15 @@ export interface ResidentRecord {
    * `backfilledCredentialStatus` from whatever its revocation bit says.
    */
   credentialStatus?: CredentialStatusRecord;
+  /**
+   * Credentials this record held before the current one, oldest first, each with the status
+   * it ended in (ADR-0021 s.6). A record names one credential and one status-list index;
+   * when a credential is replaced and the record moves on to its successor, this is where
+   * the replaced one stays answerable: which it was, which bit is its own, that it is
+   * `REPLACED`, by what, when, and on whose decision. Absent for a record whose credential
+   * has never been replaced, which is every record written before this existed.
+   */
+  previousCredentials?: SupersededCredential[];
   /** Set when this resident's identifying data was erased. See core/privacy/erasure.ts. */
   erasedAt?: string;
   credentialId?: string;
@@ -133,6 +150,16 @@ export interface ResidencyStore {
   nextStatusIndex(countryCode: string): Promise<number>;
   save(record: ResidentRecord): Promise<ResidentRecord>;
   /**
+   * Save a record only if its current credential is still `expectedCredentialId`.
+   *
+   * Replacing a credential reads the record, mints a successor and writes the record back.
+   * Two officers doing that at once would each replace the same credential and each write a
+   * different successor, and the one whose write lost would have issued a credential the
+   * record does not name and nothing revokes. This is the write that decides which of them
+   * stands: null means somebody else got there first, and nothing was written.
+   */
+  saveIfCredential(record: ResidentRecord, expectedCredentialId: string): Promise<ResidentRecord | null>;
+  /**
    * The status list for a jurisdiction and purpose.
    *
    * Two lists, not one: ORCS §10 distinguishes SUSPENDED from REVOKED, and a verifier has to
@@ -171,6 +198,10 @@ export class InMemoryStore implements ResidencyStore {
   }
   async findByCredentialId(credentialId: string): Promise<ResidentRecord | null> {
     for (const r of this.residents.values()) if (r.credentialId === credentialId) return r;
+    // A credential that was replaced still belongs to the person it was issued to.
+    for (const r of this.residents.values()) {
+      if (r.previousCredentials?.some((p) => p.credentialId === credentialId)) return r;
+    }
     return null;
   }
   async erase(residentId: string, tombstone: string, at: Date): Promise<ResidentRecord | null> {
@@ -213,6 +244,11 @@ export class InMemoryStore implements ResidencyStore {
     this.residents.set(record.subjectRef, record);
     this.byResidentId.set(record.residentId, record);
     return record;
+  }
+  async saveIfCredential(record: ResidentRecord, expectedCredentialId: string): Promise<ResidentRecord | null> {
+    // No await between the read and the write, so in one process this is atomic.
+    if (this.byResidentId.get(record.residentId)?.credentialId !== expectedCredentialId) return null;
+    return this.save(record);
   }
   async loadStatusList(
     countryCode: string,

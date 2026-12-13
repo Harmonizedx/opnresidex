@@ -3,7 +3,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { StatusList } from '../core/credentials/status-list';
-import { ResidencyStore, ResidentRecord } from '../core/residency/ports';
+import { ResidencyStore, ResidentRecord, SupersededCredential } from '../core/residency/ports';
 import {
   LegalBasis,
   LegalBasisDeactivation,
@@ -195,6 +195,9 @@ export class PrismaResidencyStore implements ResidencyStore {
       erasedAt: r.erasedAt ? r.erasedAt.toISOString() : undefined,
       credentialId: r.credentialId ?? undefined,
       statusListIndex: r.statusListIndex,
+      ...(Array.isArray(r.previousCredentials) && r.previousCredentials.length > 0
+        ? { previousCredentials: r.previousCredentials as SupersededCredential[] }
+        : {}),
       createdAt: r.createdAt.toISOString(),
       person: {
         fullName: r.fullName ?? undefined,
@@ -220,7 +223,13 @@ export class PrismaResidencyStore implements ResidencyStore {
 
   async findByCredentialId(credentialId: string): Promise<ResidentRecord | null> {
     const r = await this.prisma.resident.findFirst({ where: { credentialId } });
-    return r ? this.toRecord(r) : null;
+    if (r) return this.toRecord(r);
+    // A credential that was replaced still belongs to the person it was issued to. Matched
+    // by containment, so the comparison is the database's and against the whole value.
+    const earlier = await this.prisma.resident.findFirst({
+      where: { previousCredentials: { array_contains: [{ credentialId }] } },
+    });
+    return earlier ? this.toRecord(earlier) : null;
   }
 
   async findByResidentId(residentId: string): Promise<ResidentRecord | null> {
@@ -297,6 +306,29 @@ export class PrismaResidencyStore implements ResidencyStore {
    * that ended up saying another.
    */
   async save(record: ResidentRecord): Promise<ResidentRecord> {
+    const data = this.toData(record);
+    const r = await this.prisma.resident.upsert({
+      where: { id: record.id },
+      create: { id: record.id, ...data },
+      update: data,
+    });
+    return this.toRecord(r);
+  }
+
+  /**
+   * One conditional UPDATE: the row is written only while it still names the credential the
+   * caller read. Of two replacements of one credential, exactly one finds it.
+   */
+  async saveIfCredential(record: ResidentRecord, expectedCredentialId: string): Promise<ResidentRecord | null> {
+    const written = await this.prisma.resident.updateMany({
+      where: { id: record.id, credentialId: expectedCredentialId },
+      data: this.toData(record),
+    });
+    if (written.count === 0) return null;
+    return this.findByResidentId(record.residentId);
+  }
+
+  private toData(record: ResidentRecord): Omit<Prisma.ResidentUncheckedCreateInput, 'id'> {
     const rel = record.relationship;
     // TYPED, not inferred. `create: { id, ...data }` spreads this object into the call, and
     // TypeScript does not apply excess-property checking through a spread -- so an inferred
@@ -354,18 +386,16 @@ export class PrismaResidencyStore implements ResidencyStore {
       supersededBy: record.credentialStatus?.supersededBy ?? null,
       credentialId: record.credentialId,
       statusListIndex: record.statusListIndex,
+      previousCredentials: record.previousCredentials?.length
+        ? (record.previousCredentials as unknown as Prisma.InputJsonValue)
+        : Prisma.DbNull,
       fullName: record.person.fullName,
       givenName: record.person.givenName,
       familyName: record.person.familyName,
       dateOfBirth: record.person.dateOfBirth,
       gender: record.person.gender,
     };
-    const r = await this.prisma.resident.upsert({
-      where: { id: record.id },
-      create: { id: record.id, ...data },
-      update: data,
-    });
-    return this.toRecord(r);
+    return data;
   }
 
   async loadStatusList(
