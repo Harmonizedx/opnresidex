@@ -1,7 +1,7 @@
 # 5. Enrolment capture is a bounded, jurisdiction-declared layer; the credential stays minimal
 
 - Status: Accepted (2026-12-13) — all four parts are built, off by default; the printed
-  document is SVG and not PDF, for the reason in "As built"
+  document is SVG or PDF, as the jurisdiction chooses
 - Date: 2026-08-03
 - Relates to: [ADR-0004](0004-one-deployment-one-jurisdiction.md)
 
@@ -191,11 +191,18 @@ verified record, is refused.
 **3. The printed document.** `idDocument`, served by
 `POST /residency/{residentId}/id-document`. Its QR is the credential, as decided. Two things
 differ from the text above:
-- **It is SVG, not PDF.** A PDF set in the standard PDF fonts cannot print a name outside
-  Latin-1, which includes the hooked letters Hausa names use, without embedding a font, and no
-  font ships. SVG prints from any browser or card workflow in whatever font the printing
-  machine has, the QR is vector, and no dependency is added. A PDF renderer remains possible
-  for a deployment that supplies a font.
+- **It is SVG or PDF, and SVG is the default** (`idDocument.format`). The document is laid
+  out once, as a list of drawing operations, and each format is written from that list, so
+  the two cannot come to show different things. SVG prints from any browser in whatever font
+  the printing machine has and adds no dependency. PDF is what a card printer or a print shop
+  takes, and it has to carry its own font: the fonts every PDF reader has built in cover
+  Latin-1 only, and set in one of them a name with a hooked letter prints as a different
+  name. So a PDF always embeds a font. Noto Sans ships with the software
+  (`assets/fonts/`, SIL Open Font License) and covers Latin, including the letters Hausa,
+  Yoruba and Igbo names use, Greek and Cyrillic; a jurisdiction whose names are written in
+  another script sets `idDocument.font`. A document whose font has no shape for a character
+  it would print is refused with `ID_DOCUMENT_GLYPH_MISSING`, and never set wrongly. This adds
+  `pdfkit` and `fontkit` as dependencies, which the context above anticipated.
 - **The caller supplies the credential.** The register keeps none; it is returned once, at
   issuance. The route verifies it and checks it is this resident's before drawing anything.
 Also configurable beyond the sketch above: `labels`, so a field is named in the
@@ -218,7 +225,7 @@ what the jurisdiction declares today; a stored value under a key it has stopped 
 stays in the table until the record is erased.
 
 **Not built.** Capture from the self-service channel or an enrolment application: only an
-officer at a desk supplies it. A PDF renderer.
+officer at a desk supplies it.
 
 ## How this will be verified
 
@@ -232,7 +239,9 @@ officer at a desk supplies it. A PDF renderer.
 - `residentIdSource.mode: external` yields an ID that passes the store's uniqueness constraint
   and the configured format's validator.
 
-`npm run smoke:enrolment-capture` asserts each of these. The QR is checked without a camera:
+`npm run smoke:enrolment-capture` asserts each of these, and for the PDF: that it prints the
+same fields around the same QR payload as the SVG, embeds its font, draws the QR as vector
+squares, and refuses a name its font cannot set. The QR is checked without a camera:
 the payload the renderer drew is the credential and verifies offline, and the symbol in the
 document is the symbol of that payload. `scripts/enrolment-capture-nest-e2e.cjs` drives the
 routes through the real application on PostgreSQL.

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { ResidentIdSource, buildResidentIdSource } from '../core/residency/resident-id-source';
 import { AttributeDeclaration, CapturePolicy, CaptureStore } from '../core/enrolment/capture';
 import { EmbeddedImage } from '../core/enrolment/id-document';
+import { IdDocumentFonts, assertIdDocumentFonts } from '../core/enrolment/id-document-pdf';
 
 const ID_DOCUMENT_LOGO_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -407,6 +408,7 @@ export class PlatformService implements OnModuleDestroy {
     for (const cfg of this.configs.values()) {
       this.residentIdSourceFor(cfg);
       this.idDocumentLogoFor(cfg);
+      this.idDocumentFontsFor(cfg);
     }
     if (this.biometric) {
       this.log.log(`Biometric step-up: ${defaultCfg?.biometric.provider} authority configured.`);
@@ -666,6 +668,39 @@ export class PlatformService implements OnModuleDestroy {
    * configuration. A file, not a URL: the document is rendered with no network access, and a
    * logo fetched at print time would be a way to change what every printed card shows.
    */
+  /**
+   * The fonts a jurisdiction's PDF document is set in, read once: its own, from beside its
+   * configuration, or the pair shipped with the software. Null where it does not print PDF.
+   *
+   * Read and parsed at start-up, like the logo: a font file that is missing or is not a
+   * font stops the deployment starting, and is not discovered at the first resident whose
+   * document is printed.
+   */
+  private idDocumentFontCache = new WeakMap<CountryConfig, IdDocumentFonts | null>();
+  idDocumentFontsFor(cfg: CountryConfig): IdDocumentFonts | null {
+    if (!this.idDocumentFontCache.has(cfg)) {
+      let fonts: IdDocumentFonts | null = null;
+      if (cfg.idDocument.enabled && cfg.idDocument.format === 'pdf') {
+        const configDir = process.env.COUNTRY_CONFIG_DIR ?? join(process.cwd(), 'config/countries');
+        const shipped = process.env.ID_DOCUMENT_FONT_DIR ?? join(process.cwd(), 'assets/fonts');
+        const read = (file: string, base: string) => {
+          const bytes = readFileSync(isAbsolute(file) ? file : join(base, file));
+          if (bytes.length > 8_000_000) throw new Error(`ID document font "${file}" is larger than 8 MB`);
+          return bytes;
+        };
+        fonts = cfg.idDocument.font
+          ? {
+              regular: read(cfg.idDocument.font, configDir),
+              ...(cfg.idDocument.fontBold ? { bold: read(cfg.idDocument.fontBold, configDir) } : {}),
+            }
+          : { regular: read('NotoSans-Regular.ttf', shipped), bold: read('NotoSans-Bold.ttf', shipped) };
+        assertIdDocumentFonts(fonts);
+      }
+      this.idDocumentFontCache.set(cfg, fonts);
+    }
+    return this.idDocumentFontCache.get(cfg) ?? null;
+  }
+
   private idDocumentLogoCache = new WeakMap<CountryConfig, EmbeddedImage | null>();
   idDocumentLogoFor(cfg: CountryConfig): EmbeddedImage | null {
     if (!this.idDocumentLogoCache.has(cfg)) {

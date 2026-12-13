@@ -2220,8 +2220,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * The printed ID document for a resident, as SVG
-         * @description Rendered from the jurisdiction's `idDocument` configuration: size, palette, logo, fields, labels and footer. The QR on it is the credential itself (or its pointer form when the credential is too large for one code), never a block of the person's fields beside a link, so the paper verifies offline by the same mechanism a wallet does.
+         * The printed ID document for a resident, as SVG or PDF
+         * @description Rendered from the jurisdiction's `idDocument` configuration: size, palette, logo, fields, labels and footer, as SVG or as PDF (`idDocument.format`). The two are written from one layout and show the same thing. A PDF embeds its font: the one shipped with the software, which covers Latin (including the hooked and dotted letters of Hausa, Yoruba and Igbo), Greek and Cyrillic, or the jurisdiction's own (`idDocument.font`). The QR on it is the credential itself (or its pointer form when the credential is too large for one code), never a block of the person's fields beside a link, so the paper verifies offline by the same mechanism a wallet does.
          *
          *     The caller supplies the credential, because the register does not keep one. It is verified, and must be this resident's, before anything is drawn. Requires the `registrar` role. Answers 404 where the jurisdiction has not enabled the document.
          */
@@ -2250,6 +2250,7 @@ export interface paths {
                     };
                     content: {
                         "image/svg+xml": string;
+                        "application/pdf": string;
                     };
                 };
                 /** @description `CREDENTIAL_NOT_VALID` (it does not verify; `reason` says why) or `CREDENTIAL_NOT_THIS_RESIDENT`. */
@@ -2275,6 +2276,13 @@ export interface paths {
                 };
                 /** @description Unknown residentId */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The PDF cannot be set correctly, and is refused instead of being set wrongly: `ID_DOCUMENT_GLYPH_MISSING` (the font has no shape for a character this document would print; configure `idDocument.font`), `ID_DOCUMENT_IMAGE_INVALID` (a stored image cannot be decoded) or `ID_DOCUMENT_FONT_INVALID`. */
+                422: {
                     headers: {
                         [name: string]: unknown;
                     };

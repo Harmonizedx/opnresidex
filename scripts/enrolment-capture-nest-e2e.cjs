@@ -70,12 +70,13 @@ const HELD_2 = '77700011104';
 const HELD_3 = '77700011106';
 const HELD_4 = '77700011108';
 const HELD_5 = '77700011110';
+const HELD_6 = '77700011112';
 
 // A JPEG by its first bytes, 150 kB: over the general 100 kB body limit, under maxBytes.
 const PORTRAIT = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(150_000, 7)]).toString('base64');
 const SMALL_PORTRAIT = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7)]).toString('base64');
 
-const country = (code, name, capture) => `countryCode: ${code}
+const country = (code, name, capture, pdf = false) => `countryCode: ${code}
 countryName: ${name}
 defaultSubnationalUnit: DX
 foundational:
@@ -118,7 +119,7 @@ idDocument:
   showPortrait: true
 `
     : ''
-}subnationalUnits:
+}${pdf ? 'idDocument:\n  enabled: true\n  format: pdf\n  fields: [residentId, fullName, subnationalUnit]\n' : ''}subnationalUnits:
   - { code: DX, name: Demo District, parent: ${code}, level: state }
   - { code: W1, name: First Ward, parent: DX, level: ward }
 `;
@@ -128,6 +129,8 @@ async function main() {
   // ZZ declares a capture. YY is the same jurisdiction with none.
   writeFileSync(join(cfgDir, 'yy.yaml'), country('YY', 'Otherland', false));
   writeFileSync(join(cfgDir, 'zz.yaml'), country('ZZ', 'Demoland', true));
+  // XX prints its document as PDF, in the font shipped with the software.
+  writeFileSync(join(cfgDir, 'xx.yaml'), country('XX', 'Pdfland', false, true));
   process.env.NODE_ENV = 'test';
   process.env.COUNTRY_CONFIG_DIR = cfgDir;
   process.env.SUBJECT_PEPPER = 'capture-e2e-subject-pepper';
@@ -230,6 +233,13 @@ async function main() {
     check('another resident\'s credential is not printed on this one\'s document', foreign.status === 400 && foreign.body.error === 'CREDENTIAL_NOT_THIS_RESIDENT', foreign.text.slice(0, 160));
     const forged = await req('POST', `${base}/residency/${residentId}/id-document`, { headers: officer, body: { credential: `${credential.slice(0, -6)}AAAAAA` } });
     check('a credential that does not verify is not printed', forged.status === 400 && forged.body.error === 'CREDENTIAL_NOT_VALID', forged.text.slice(0, 160));
+
+    // --- The same document as PDF --------------------------------------------------------------
+    const pdfResident = await issue('XX', HELD_6);
+    const pdfDoc = await req('POST', `${base}/residency/${pdfResident.body.residentId}/id-document`, { headers: officer, body: { credential: pdfResident.body.credentialJwt } });
+    check('a jurisdiction that prints PDF is served a PDF', pdfDoc.status === 200 && /application\/pdf/.test(pdfDoc.headers['content-type']) && pdfDoc.text.startsWith('%PDF-'), `${pdfDoc.status} ${pdfDoc.headers['content-type']} ${pdfDoc.text.slice(0, 80)}`);
+    check('  with a font embedded', /FontFile2|FontFile3/.test(pdfDoc.text));
+    check('  named for the resident, to be shown and not downloaded blind', /inline; filename="id-document-/.test(pdfDoc.headers['content-disposition'] || ''));
 
     // --- The statistics export ------------------------------------------------------------
     const stats = await req('GET', `${base}/admin/statistics`, { headers: officer });

@@ -1437,6 +1437,22 @@ const enrolmentSchema = z.object({
  */
 const idDocumentSchema = z.object({
   enabled: z.boolean().default(false),
+  /**
+   * `svg` prints from any browser, in whatever font the printing machine has. `pdf` is a
+   * fixed page with its font embedded, which is what a card printer or a print shop takes.
+   * The same fields, layout and QR either way.
+   */
+  format: z.enum(['svg', 'pdf']).default('svg'),
+  /**
+   * For `pdf`: a TrueType or OpenType font file, relative to the directory the configuration
+   * is read from. Absent, the font shipped with the software is embedded, which covers Latin
+   * (including the hooked and dotted letters of Hausa, Yoruba and Igbo), Greek and Cyrillic.
+   * A jurisdiction whose names are written in another script supplies a font that covers it:
+   * a document is refused, never set wrongly, when its font lacks a character.
+   */
+  font: z.string().regex(/\.(ttf|otf)$/i, 'a font is a .ttf or .otf file').optional(),
+  /** For `pdf`: the bold face for the heading and the values. Absent, `font` is used. */
+  fontBold: z.string().regex(/\.(ttf|otf)$/i, 'a font is a .ttf or .otf file').optional(),
   /** Width and height in CSS pixels at 96 per inch. */
   size: z.tuple([z.number().positive().max(4000), z.number().positive().max(4000)]).default([350, 500]),
   /** A PNG, JPEG or SVG file, relative to the directory the configuration is read from. */
@@ -1889,6 +1905,20 @@ const countryConfigSchema = z
         });
       }
     });
+    if (v.idDocument.format === 'pdf' && v.idDocument.logo && /\.svg$/i.test(v.idDocument.logo)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idDocument', 'logo'],
+        message: 'idDocument.format: pdf cannot place an SVG logo; supply a .png or .jpg, or print the SVG document.',
+      });
+    }
+    if (v.idDocument.fontBold && !v.idDocument.font) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idDocument', 'fontBold'],
+        message: 'idDocument.fontBold needs idDocument.font: a bold face beside the shipped regular one would mix two typefaces.',
+      });
+    }
     if (v.idDocument.showPortrait && portrait.mode !== 'stored') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

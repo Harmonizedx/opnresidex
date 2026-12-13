@@ -255,7 +255,10 @@ Revisit when a second service exists.
   route, and those two on a deployment where no jurisdiction accepts one, keep the default
   100 kB limit. A reverse proxy in front must allow the same size on those two routes.
   `idDocument.logo` is read once at start-up from beside the configuration; a missing file,
-  or a resident id source that cannot be built, stops the deployment starting.
+  or a resident id source that cannot be built, stops the deployment starting. So do the
+  fonts for a PDF document: `idDocument.font` from beside the configuration, or the shipped
+  pair from `assets/fonts` (`ID_DOCUMENT_FONT_DIR` to keep them elsewhere). The container
+  image includes `assets/`; a deployment that builds its own image must copy it.
 - An applicant with no foundational identifier is referred (`POST /residency/referrals`), and
   the residence evidence they brought is kept for `residency.referral.retainEvidenceDays`
   (default 180; `0` keeps none). Set `residency.referral.enrolmentPath` to where the
