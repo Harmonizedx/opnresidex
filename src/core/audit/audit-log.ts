@@ -55,6 +55,10 @@ export type AuditAction =
   // An applicant with no foundational identifier was referred (ADR-0016). No target: there
   // is no person record, and the reference is the applicant's, not the log's.
   | 'residency.refer'
+  // An officer added residence evidence for somebody already enrolled (ADR-0021 s.6).
+  // Recorded on every outcome, including the one where nothing changed: the levels and the
+  // methods offered, never the evidence itself, and no credential identifier.
+  | 'residency.evidence.add'
   // ORCS §11 identity links: every operation is somebody's decision, and this is where it is attributable.
   | 'identity.link'
   | 'identity.link.dispute'

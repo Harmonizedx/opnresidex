@@ -1,0 +1,11 @@
+-- Credentials a resident's record held before its current one (ADR-0021 s.6).
+--
+-- Additive, per ORRA §15: one nullable column, nothing existing is altered. Every existing
+-- row reads NULL, which is what it is: no credential on it has been replaced.
+--
+-- A record names one credential and one status-list index. When an officer adds residence
+-- evidence that raises the level, a new credential is issued under a new index and the
+-- record moves on to it; the replaced credential's id, its own index and the status it ended
+-- in (REPLACED, with its successor, the reason and who decided) are kept here. The entries
+-- hold credential ids and lifecycle text, and nothing that identifies the person.
+ALTER TABLE "Resident" ADD COLUMN "previousCredentials" JSONB;

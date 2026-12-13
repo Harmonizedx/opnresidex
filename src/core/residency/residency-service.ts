@@ -33,6 +33,7 @@ import {
   CredentialTransitionRequest,
   applyCredentialTransition,
   backfilledCredentialStatus,
+  newCredentialStatus,
   isTerminalCredentialStatus,
 } from '../credentials/credential-lifecycle';
 import {
@@ -77,6 +78,7 @@ import {
   ResidenceEvidence,
   ResidencePolicy,
   evaluateResidence,
+  ResidenceOutcome,
   reconcileUnit,
   AttesterType,
   ResidenceMode,
@@ -325,6 +327,53 @@ function retainableEvidence(ev: ResidenceEvidence): ResidenceEvidence {
  * because the applicant's next step is the same: a desk.
  */
 export const SELF_SERVICE_FACE_MATCH_UNAVAILABLE = 'SELF_SERVICE_FACE_MATCH_UNAVAILABLE';
+
+/** An officer brings a few attestations to a desk, not a file. */
+const MAX_ADDED_EVIDENCE = 10;
+
+/** What an officer supplies to add residence evidence to an enrolled resident (ADR-0021 s.6). */
+export interface AddResidenceEvidenceRequest {
+  /** What the officer attests. Filtered and evaluated exactly as a desk's is at enrolment. */
+  residenceEvidence?: ResidenceEvidence[];
+  /**
+   * When the resident says their residence began. Used only where the record states no
+   * start: what was established at enrolment is not overwritten by a later declaration.
+   */
+  residenceSince?: string;
+  /** A did:key the holder controls, for the replacement credential. */
+  holderId?: string;
+  /** The officer, from the authenticated context. Recorded as the decider. */
+  decidedBy?: string;
+}
+
+export type AddResidenceEvidenceResult =
+  | {
+      /** The level rose: the record is updated and a credential replaces the old one. */
+      status: 'upgraded';
+      residentId: string;
+      from: ResidenceAssuranceLevel;
+      to: ResidenceAssuranceLevel;
+      method: ResidenceEvidenceMethod;
+      credentialJwt: string;
+      /** The credential that is now `REPLACED`. */
+      replacedCredentialId: string;
+      record: ResidentRecord;
+    }
+  | {
+      /**
+       * The level did not rise, so nothing changed: no credential was issued and none
+       * replaced. Not a refusal, and none is recorded. `evaluated` is what the evidence
+       * reached today and `reason` is the policy's, where it gave one.
+       */
+      status: 'unchanged';
+      level: ResidenceAssuranceLevel;
+      evaluated: ResidenceAssuranceLevel;
+      reason?: string;
+    }
+  /** The request could not be acted on at all. Nothing changed and no refusal is recorded. */
+  | { status: 'refused'; reason: string }
+  /** No such resident in this jurisdiction, or one whose record was erased. */
+  | { status: 'unknown' };
 
 /** What a desk records for an applicant who has no foundational identifier (ADR-0016). */
 export type ReferralRequest = Pick<
@@ -713,6 +762,30 @@ export class ResidencyService {
     return out;
   }
 
+  /**
+   * What a record keeps of an evaluated residence: the level and method, and the inputs to
+   * the rule that were actually established. One builder for enrolment and for evidence
+   * added later, so the two cannot come to describe the same outcome differently.
+   */
+  private residenceClaimOf(residence: ResidenceOutcome): ResidentRecord['residence'] {
+    const claim: ResidentRecord['residence'] = { assuranceLevel: residence.level, method: residence.method };
+    if (residence.unit) claim.unit = residence.unit;
+    if (residence.address) claim.address = residence.address;
+    if (residence.asOf) claim.asOf = residence.asOf;
+    if (residence.since) claim.since = residence.since;
+    if (residence.mode && residence.mode !== 'dwelling') claim.mode = residence.mode;
+    if (residence.attesterType) claim.attesterType = residence.attesterType;
+    // Who answered, kept only when an outside authority did: `source` on evidence is the
+    // port's field, so its presence is the record that the residence rests on an authority.
+    if (residence.source) {
+      claim.source = residence.source;
+      if (residence.ref) claim.ref = residence.ref;
+    }
+    if (residence.corroboratedBy) claim.corroboratedBy = residence.corroboratedBy;
+    if (residence.intentDeclared != null) claim.intentDeclared = residence.intentDeclared;
+    return claim;
+  }
+
   /** The proof-of-residence policy for a country, defaulted when the config omits one. */
   private residencePolicyFor(cfg: CountryConfig): ResidencePolicy {
     const p = cfg.residency.residence;
@@ -1065,34 +1138,7 @@ export class ResidencyService {
       if (addressChecks && refused.status === 'rejected') refused.addressChecks = addressChecks;
       return refused;
     }
-    const residenceClaim: {
-      assuranceLevel: typeof residence.level;
-      method: typeof residence.method;
-      unit?: string;
-      address?: ResidenceAddress;
-      asOf?: string;
-      since?: string;
-      mode?: ResidenceMode;
-      attesterType?: AttesterType;
-      source?: string;
-      ref?: string;
-      corroboratedBy?: ResidenceEvidenceMethod;
-      intentDeclared?: boolean;
-    } = { assuranceLevel: residence.level, method: residence.method };
-    if (residence.unit) residenceClaim.unit = residence.unit;
-    if (residence.address) residenceClaim.address = residence.address;
-    if (residence.asOf) residenceClaim.asOf = residence.asOf;
-    if (residence.since) residenceClaim.since = residence.since;
-    if (residence.mode && residence.mode !== 'dwelling') residenceClaim.mode = residence.mode;
-    if (residence.attesterType) residenceClaim.attesterType = residence.attesterType;
-    // Who answered, kept only when an outside authority did: `source` on evidence is the
-    // port's field, so its presence is the record that the residence rests on an authority.
-    if (residence.source) {
-      residenceClaim.source = residence.source;
-      if (residence.ref) residenceClaim.ref = residence.ref;
-    }
-    if (residence.corroboratedBy) residenceClaim.corroboratedBy = residence.corroboratedBy;
-    if (residence.intentDeclared != null) residenceClaim.intentDeclared = residence.intentDeclared;
+    const residenceClaim = this.residenceClaimOf(residence);
 
     // 5. Mint residency id + assign a revocation status index.
     //
@@ -1703,6 +1749,218 @@ export class ResidencyService {
   }
 
   /**
+   * Add residence evidence to somebody already enrolled (ADR-0021 s.6).
+   *
+   * A person enrolled at the level their evidence reached has no other way to raise it: a
+   * repeat enrolment returns the record they already have. Here an officer attests more, the
+   * evidence is evaluated under the jurisdiction's policy TOGETHER WITH what the record
+   * already holds, and one of two things happens.
+   *
+   * Where the level rises, the record takes the new residence, the relationship records the
+   * change with the officer as its decider, and a new credential is issued under a fresh
+   * status index. The credential it replaces is marked `REPLACED`, pointing at its successor,
+   * its own bit is set, and it is kept on the record's history.
+   *
+   * Where it does not, nothing changes. No credential, no refusal: the person was not
+   * refused anything, they hold exactly what they held. The caller audits the attempt.
+   *
+   * What this does not do: it does not re-decide who the person is, move them to another
+   * unit, change their address or how they reside, or lower a level. And it asks no address
+   * authority: that needs the person's identifier, which the register does not hold and this
+   * route does not take.
+   */
+  async addResidenceEvidence(
+    cfg: CountryConfig,
+    residentId: string,
+    req: AddResidenceEvidenceRequest,
+  ): Promise<AddResidenceEvidenceResult> {
+    if (!cfg.enrolment.addEvidence.enabled) return { status: 'refused', reason: 'ADDING_EVIDENCE_NOT_ENABLED' };
+    const record = await this.store.findByResidentId(asResidentId(residentId));
+    if (!record || record.erasedAt || record.countryCode !== cfg.countryCode) return { status: 'unknown' };
+
+    const relationship = relationshipOf(record);
+    if (relationship.status !== 'ACTIVE') return { status: 'refused', reason: 'RELATIONSHIP_NOT_ACTIVE' };
+    // A disputed link restricts high-risk use pending review, and issuing a credential is
+    // the highest-risk use there is: the same rule `issue()` applies.
+    if ((await this.restrictions(record.residentId)).restricted) {
+      return { status: 'refused', reason: 'IDENTITY_LINK_DISPUTED' };
+    }
+    const replacedCredentialId = record.credentialId;
+    if (!replacedCredentialId) return { status: 'refused', reason: 'RECORD_HAS_NO_CREDENTIAL' };
+    // An earlier replacement that was interrupted before it published is finished here.
+    await this.revokeSuperseded(cfg, record);
+    const revocationList = await this.store.loadStatusList(cfg.countryCode, 'revocation');
+    const current =
+      record.credentialStatus ??
+      backfilledCredentialStatus(revocationList.isRevoked(record.statusListIndex), record.createdAt);
+    // A suspended credential is under adjudication and a revoked one was revoked for a
+    // reason. Replacing either would hand back, at a higher level, what somebody took away.
+    if (current.status !== 'ACTIVE' && current.status !== 'ISSUED') {
+      return { status: 'refused', reason: `CREDENTIAL_${current.status}` };
+    }
+
+    // The officer's evidence, filtered exactly as a desk's is at enrolment: an answer only an
+    // outside authority can give is discarded, and so is the field that would claim one.
+    const added: ResidenceEvidence[] = [];
+    for (const ev of (req.residenceEvidence ?? []).slice(0, MAX_ADDED_EVIDENCE)) {
+      if (!ev || !(ev.method in DEFAULT_METHOD_CEILING) || AUTHORITY_ONLY_METHODS.includes(ev.method)) continue;
+      const { source: _suppliedSource, ...supplied } = ev;
+      added.push({
+        ...supplied,
+        adminUnit: ev.adminUnit ?? reconcileUnit(cfg.subnationalUnits, ev.reportedUnit, cfg.countryCode),
+      });
+    }
+    if (added.length === 0) return { status: 'refused', reason: 'NO_RESIDENCE_EVIDENCE' };
+
+    // What the record already holds, as the evidence it was. Evaluated again today, so it is
+    // subject to the recency rule like anything else; the comparison below is against the
+    // level the record states, so re-reading old evidence can never lower anybody.
+    const held = record.residence;
+    const onRecord: ResidenceEvidence = { method: held.method };
+    if (held.unit) onRecord.adminUnit = held.unit;
+    if (held.asOf) onRecord.asOf = held.asOf;
+    if (held.since) onRecord.since = held.since;
+    if (held.attesterType) onRecord.attesterType = held.attesterType;
+    if (held.address) onRecord.address = held.address;
+    if (held.source) onRecord.source = held.source;
+    if (held.ref) onRecord.ref = held.ref;
+
+    const policy = this.residencePolicyFor(cfg);
+    const evaluated = evaluateResidence(
+      policy,
+      [onRecord, ...added],
+      record.subnationalUnit,
+      new Date().toISOString(),
+      held.address,
+      {
+        since: held.since ?? req.residenceSince,
+        intentToReside: held.intentDeclared,
+        mode: held.mode,
+      },
+    );
+    const from = held.assuranceLevel;
+    const rises =
+      (!policy.required || evaluated.satisfied) &&
+      RESIDENCE_LEVEL_RANK[evaluated.level] > RESIDENCE_LEVEL_RANK[from];
+    if (!rises) {
+      return {
+        status: 'unchanged',
+        level: from,
+        evaluated: evaluated.level,
+        ...(evaluated.reason ? { reason: evaluated.reason } : {}),
+      };
+    }
+
+    // The record as it will stand, then the credential that says so.
+    const decidedBy = req.decidedBy ?? 'enrolment';
+    const residence = this.residenceClaimOf(evaluated);
+    const draft: ResidentRecord = {
+      ...record,
+      residence,
+      relationship: {
+        ...relationship,
+        policyVersion: this.policyVersionFor(cfg),
+        evidenceRefs: [...relationship.evidenceRefs, `residence:${evaluated.method}:${evaluated.level}`],
+        // An officer attested this and decided it. Whatever the enrolment was -- including
+        // one nobody attended -- the level the record now states is a person's decision.
+        decidedBy,
+        submittedBy: decidedBy,
+        decidedAt: new Date().toISOString(),
+      },
+    };
+    // A FRESH index, never the old one: the replaced credential keeps its own bit, set, so
+    // it stays dead however many copies of it exist.
+    const statusListIndex = await this.store.nextStatusIndex(cfg.countryCode);
+    const issued = await this.issuer.issue(
+      this.claimsForRecord(cfg, draft, req.holderId ?? `urn:resident:${record.residentId}`),
+      this.issueOptionsFor(cfg, statusListIndex),
+    );
+
+    const replaced = applyCredentialTransition(current, {
+      to: 'REPLACED',
+      reason: `Residence evidence added: ${from} to ${evaluated.level}`,
+      authority: decidedBy,
+      appealPath: cfg.credential.appealPath ?? APPEAL_PATH_UNDECLARED,
+      supersededBy: issued.credentialId,
+      at: issued.issuedAt,
+    });
+    if (!replaced.ok) {
+      await this.setRevoked(cfg, statusListIndex);
+      return { status: 'refused', reason: replaced.reason };
+    }
+    const updated: ResidentRecord = {
+      ...draft,
+      credentialId: issued.credentialId,
+      statusListIndex,
+      // Stated, never left unset: the columns behind it still hold the replaced credential's.
+      credentialStatus:
+        cfg.credential.activateOn === 'first_delivery'
+          ? { status: 'ISSUED', at: issued.issuedAt }
+          : newCredentialStatus(issued.issuedAt),
+      previousCredentials: [
+        ...(record.previousCredentials ?? []),
+        { credentialId: replacedCredentialId, statusListIndex: record.statusListIndex, status: replaced.record },
+      ],
+    };
+    const saved = await this.store.saveIfCredential(updated, replacedCredentialId);
+    if (!saved) {
+      // Another officer replaced the same credential while this ran, and theirs stands. The
+      // credential minted here is named by no record, so its bit is set before anyone holds it.
+      await this.setRevoked(cfg, statusListIndex);
+      return { status: 'refused', reason: 'CREDENTIAL_CHANGED_CONCURRENTLY' };
+    }
+    // Persist, THEN publish: the reverse of every other credential transition, on purpose.
+    // The write above is what decides which of two officers' replacements stands, so nothing
+    // may be published before it: the one that lost would otherwise have set the bit of a
+    // credential it did not replace. And the two failures are not alike here. A process that
+    // dies between these two steps leaves the old credential verifying, at the LOWER level,
+    // for a person entitled to the higher one, and `revokeSuperseded` sets the bit the next
+    // time anything touches this record's credential. Publishing first and dying would leave
+    // the person holding a dead credential beside a record that still names it.
+    await this.revokeSuperseded(cfg, saved);
+    return {
+      status: 'upgraded',
+      residentId: saved.residentId,
+      from,
+      to: evaluated.level,
+      method: evaluated.method,
+      credentialJwt: issued.jwt,
+      replacedCredentialId,
+      record: saved,
+    };
+  }
+
+  /**
+   * Make sure every credential a record has moved on from has its bit set, and its
+   * suspension bit clear. Idempotent, and cheap when there is nothing to do. Called when a
+   * credential is replaced, and again whenever this record's credential is next acted on, so
+   * a replacement interrupted before it published is completed and never silently forgotten.
+   */
+  private async revokeSuperseded(cfg: CountryConfig, record: ResidentRecord): Promise<void> {
+    const previous = record.previousCredentials ?? [];
+    if (previous.length === 0) return;
+    const revocation = await this.store.loadStatusList(cfg.countryCode, 'revocation');
+    const unset = previous.filter((p) => !revocation.isRevoked(p.statusListIndex));
+    if (unset.length > 0) {
+      for (const p of unset) revocation.set(p.statusListIndex, true);
+      await this.store.saveStatusList(cfg.countryCode, revocation, 'revocation');
+    }
+    const suspension = await this.store.loadStatusList(cfg.countryCode, 'suspension');
+    const suspended = previous.filter((p) => suspension.isRevoked(p.statusListIndex));
+    if (suspended.length > 0) {
+      for (const p of suspended) suspension.set(p.statusListIndex, false);
+      await this.store.saveStatusList(cfg.countryCode, suspension, 'suspension');
+    }
+  }
+
+  /** Set one index's revocation bit. For a credential that was minted and must not stand. */
+  private async setRevoked(cfg: CountryConfig, statusListIndex: number): Promise<void> {
+    const list = await this.store.loadStatusList(cfg.countryCode, 'revocation');
+    list.set(statusListIndex, true);
+    await this.store.saveStatusList(cfg.countryCode, list, 'revocation');
+  }
+
+  /**
    * Move a credential through its ORCS §10 lifecycle, recording what §10 requires and
    * publishing the status bits that make the decision visible to a verifier.
    *
@@ -1721,6 +1979,8 @@ export class ResidencyService {
     const record = await this.store.findByResidentId(asResidentId(residentId));
     if (!record) return { ok: false, reason: 'UNKNOWN_RESIDENT' };
 
+    // Whatever is being decided about the current credential, the ones before it are dead.
+    await this.revokeSuperseded(cfg, record);
     const revocationList = await this.store.loadStatusList(cfg.countryCode, 'revocation');
     const current =
       record.credentialStatus ??

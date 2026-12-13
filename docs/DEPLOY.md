@@ -259,6 +259,12 @@ Revisit when a second service exists.
   fonts for a PDF document: `idDocument.font` from beside the configuration, or the shipped
   pair from `assets/fonts` (`ID_DOCUMENT_FONT_DIR` to keep them elsewhere). The container
   image includes `assets/`; a deployment that builds its own image must copy it.
+- A resident enrolled at a low residence level has no way to raise it unless the
+  jurisdiction sets `enrolment.addEvidence.enabled` (off by default). With it, a `registrar`
+  adds evidence on `POST /residency/{residentId}/residence-evidence`, and where the level
+  rises the resident's credential is replaced: the old one stops verifying at once, in
+  every wallet that holds a copy. Tell residents to collect the new one, and where
+  `credential.activateOn` is `first_delivery` record its delivery as for any credential.
 - An applicant with no foundational identifier is referred (`POST /residency/referrals`), and
   the residence evidence they brought is kept for `residency.referral.retainEvidenceDays`
   (default 180; `0` keeps none). Set `residency.referral.enrolmentPath` to where the

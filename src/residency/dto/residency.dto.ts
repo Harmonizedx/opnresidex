@@ -162,6 +162,29 @@ export class IssueDto {
 }
 
 /**
+ * Request body for `POST /residency/{residentId}/residence-evidence`: an officer attests more
+ * about where an enrolled resident lives (ADR-0021 s.6).
+ *
+ * No identifier, binding, unit, address or mode: this adds evidence of residence to a person
+ * the register already holds and decides nothing else about them.
+ */
+export class AddResidenceEvidenceDto {
+  // Whitelisted here and judged by the engine, as at enrolment.
+  @Allow()
+  residenceEvidence!: ResidenceEvidence[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'residenceSince must be an ISO date (YYYY-MM-DD)' })
+  residenceSince?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  holderId?: string;
+}
+
+/**
  * Request body for `POST /residency/referrals`: an applicant with no foundational identifier.
  *
  * Deliberately has no `identifiers`, no name and no contact field. The register cannot verify

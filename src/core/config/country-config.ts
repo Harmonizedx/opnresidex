@@ -1417,6 +1417,13 @@ const enrolmentSchema = z.object({
   selfService: selfEnrolmentSchema.prefault({}),
   applications: applicationsSchema.prefault({}),
   /**
+   * An officer adding residence evidence for somebody already enrolled (ADR-0021 s.6). Off
+   * by default: where it is off, a resident's level is whatever their enrolment reached, as
+   * it always was. On, a `registrar` may attest more, and where that raises the level under
+   * the jurisdiction's own residence policy a new credential replaces the old one.
+   */
+  addEvidence: z.object({ enabled: z.boolean().default(false) }).prefault({}),
+  /**
    * Where a person is seen by an enrolment officer: the office, its hours, what to bring.
    * Shown to somebody the unattended routes could not serve -- an applicant whose face match
    * failed, a resident whose residence level is below what a service needs. Only the

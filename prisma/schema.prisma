@@ -106,6 +106,10 @@ model Resident {
   supersededBy        String?
   credentialId        String?
   statusListIndex     Int
+  // Credentials this record held before the current one, each with its own status-list
+  // index and the status it ended in (ADR-0021 s.6). Null for a record whose credential has
+  // never been replaced. Credential ids, indices and lifecycle text: nothing about the person.
+  previousCredentials Json?
   // Minimized demographic attributes carried into the credential.
   fullName            String?
   givenName           String?

@@ -349,6 +349,35 @@ What to build against:
 
 With the SDK: `client.startSelfEnrolment(body)` and `client.completeSelfEnrolment(body)`.
 
+## Residence evidence added after enrolment
+
+**Off unless the jurisdiction declares `enrolment.addEvidence.enabled`**; where it is off the
+route answers 404 ([ADR-0021](adr/0021-a-resident-applies-an-officer-decides.md), section 6).
+
+- `POST /residency/{residentId}/residence-evidence` `{ residenceEvidence, residenceSince?,
+  holderId? }` — an officer attests more about where an enrolled resident lives. The evidence
+  is evaluated under the jurisdiction's residence policy **together with what the record
+  already holds**, exactly as at enrolment: ceilings, recency and unit match apply, and
+  evidence of a method only an outside authority can give is discarded.
+
+  | `status` | Meaning |
+  | --- | --- |
+  | `upgraded` | The level rose. Carries `from`, `to`, `method`, `credentialJwt` and `credentialStatus`. The credential it replaces is `REPLACED`, points to its successor, and no longer verifies; every copy of it in a wallet is dead with it, so the resident collects the new one. The relationship records the officer as the decider. |
+  | `unchanged` | The level did not rise. Carries `level`, `evaluated` (what the evidence reached today) and the policy's `reason` where it gave one. Nothing was written, no credential was issued, and no refusal is recorded. |
+
+  It adds evidence of residence and decides nothing else. The request has no identifier,
+  binding, unit, address or residence mode, and one that carries any is a 400. A level is
+  never lowered: evidence already on the record is re-read under today's recency rule, and
+  the comparison is against the level the record states. Refused with a 400 naming the
+  reason for a residency that is not ACTIVE (`RELATIONSHIP_NOT_ACTIVE`), a credential that
+  is suspended or revoked (`CREDENTIAL_SUSPENDED`, `CREDENTIAL_REVOKED`), a disputed identity
+  link (`IDENTITY_LINK_DISPUTED`) and a request with no usable evidence
+  (`NO_RESIDENCE_EVIDENCE`). Two officers at once: one replacement stands and the other is
+  a 409 `CREDENTIAL_CHANGED_CONCURRENTLY`. No address authority is asked on this route.
+  **Requires an operator** (`registrar`).
+- `GET /residency/{residentId}/credential` lists what was replaced under `previous`: each
+  credential's status, when, why, and `supersededBy`.
+
 ## Enrolment applications
 
 A resident applies; an officer decides. **Off unless the jurisdiction declares

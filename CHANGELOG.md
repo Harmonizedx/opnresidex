@@ -105,6 +105,30 @@ is raised. A relying party with a minimum, and no other, receives the `residence
 A refresh token issued before a change keeps its scope until it expires. Adds
 `npm run smoke:self-enrolment-step-up`.
 
+**An officer can add residence evidence for somebody already enrolled (ADR-0021).** Off by
+default. A person enrolled at the level their evidence reached had no way to raise it: a
+repeat enrolment returns the record they already have. With `enrolment.addEvidence.enabled`,
+`POST /residency/{residentId}/residence-evidence` (registrar) takes what an officer attests
+and evaluates it under the jurisdiction's residence policy together with what the record
+already holds, exactly as evidence is evaluated at enrolment.
+
+Where the level rises, the answer is `upgraded` with a new credential under a fresh status
+index, and the relationship records the officer as the decider. The credential it replaces is
+marked `REPLACED`, points to its successor and **stops verifying**, including every copy
+issued to a wallet, so the resident has to collect the new one.
+`GET /residency/{residentId}/credential` gains `previous`, listing each replaced credential.
+Where the level does not rise, the answer is `unchanged`: nothing is written, no credential is
+issued and no refusal is recorded.
+
+The request has no identifier, binding, unit, address or mode, and a level is never lowered.
+It is refused for a residency that is not ACTIVE, a credential that is suspended or revoked,
+and a person whose identity link is disputed. Of two officers acting at once, one replacement
+stands and the other is answered 409. No address authority is asked on this route.
+
+Adds one nullable column, `Resident.previousCredentials` (additive migration
+`previous_credentials`), the audit action `residency.evidence.add`, the SDK method
+`addResidenceEvidence`, and `npm run smoke:add-evidence`. This completes ADR-0021.
+
 ### Fixed
 
 **Wallet offers, credential deliveries and the statistics report failed in 0.4.0.** Three

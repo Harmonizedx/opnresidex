@@ -2681,6 +2681,15 @@ export interface paths {
                         "application/json": {
                             residentId?: string;
                             credentialStatus?: components["schemas"]["CredentialStatusRecord"];
+                            /** @description Credentials this record held before the current one, oldest first, and how each ended. Present only where a credential has been replaced (`POST /residency/{residentId}/residence-evidence`). Who decided is not here: this route is open. */
+                            previous?: {
+                                status: components["schemas"]["CredentialStatus"];
+                                /** Format: date-time */
+                                at?: string;
+                                reason?: string;
+                                /** @description The credential that replaced it. */
+                                supersededBy?: string;
+                            }[];
                         };
                     };
                 };
@@ -2695,6 +2704,92 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/residence-evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add residence evidence to somebody already enrolled
+         * @description A person enrolled at the level their evidence reached has no other way to raise it: a repeat enrolment returns the record they already have. Here an officer attests more. The evidence is evaluated under the jurisdiction's residence policy together with what the record already holds, exactly as evidence is at enrolment: ceilings, recency and unit match apply, and evidence of a method only an outside authority can give is discarded.
+         *
+         *     Where the level rises, the answer is `upgraded` and carries a new credential under a fresh status index. The credential it replaces is marked `REPLACED`, points to its successor, stops verifying, and is listed on `GET /residency/{residentId}/credential`. The relationship records the officer as the decider. Where the level does not rise, the answer is `unchanged`: nothing is written, no credential is issued, and no refusal is recorded.
+         *
+         *     It adds evidence of residence and decides nothing else: the request has no identifier, binding, unit, address or mode, and a level is never lowered. It is refused for a residency that is not ACTIVE, a credential that is suspended or revoked, and a person whose identity link is disputed. No address authority is asked on this route.
+         *
+         *     Off by default. Answers 404 unless the jurisdiction sets `enrolment.addEvidence.enabled`. Requires the `registrar` role.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: components["parameters"]["ResidentId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AddResidenceEvidenceRequest"];
+                };
+            };
+            responses: {
+                /** @description The level rose and the credential was replaced, or nothing changed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AddResidenceEvidenceResult"];
+                    };
+                };
+                /** @description An undeclared property, or the request could not be acted on: `error` is `NO_RESIDENCE_EVIDENCE`, `RELATIONSHIP_NOT_ACTIVE`, `IDENTITY_LINK_DISPUTED`, `CREDENTIAL_SUSPENDED`, `CREDENTIAL_REVOKED`, `CREDENTIAL_EXPIRED` or `RECORD_HAS_NO_CREDENTIAL`. Nothing changed and no refusal is recorded. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `CREDENTIAL_CHANGED_CONCURRENTLY`: another officer replaced the same credential while this request ran, and theirs stands. Read the record and decide again. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -8218,6 +8313,45 @@ export interface components {
             } | null;
             /** Format: date-time */
             updatedAt: string | null;
+        };
+        /** @description What an officer attests about where an enrolled resident lives. There is deliberately no identifier, binding, unit, address or mode: this adds evidence of residence and decides nothing else. */
+        AddResidenceEvidenceRequest: {
+            /** @description Judged by the engine under the jurisdiction's residence policy. */
+            residenceEvidence: components["schemas"]["ResidenceEvidence"][];
+            /**
+             * Format: date
+             * @description When the resident says residence began. Used only where the record states no start.
+             */
+            residenceSince?: string;
+            /** @description A did:key the holder controls, for the replacement credential. */
+            holderId?: string;
+        };
+        AddResidenceEvidenceResult: {
+            /** @enum {string} */
+            status: "upgraded" | "unchanged";
+            /** @description On `upgraded`. */
+            residentId?: string;
+            /**
+             * @description On `upgraded`: the level the record held.
+             * @example RAL1
+             */
+            from?: string;
+            /**
+             * @description On `upgraded`: the level it holds now.
+             * @example RAL2
+             */
+            to?: string;
+            /** @description On `upgraded`: the evidence method the level rests on. */
+            method?: string;
+            /** @description On `upgraded`: the credential that replaces the old one. */
+            credentialJwt?: string;
+            credentialStatus?: components["schemas"]["CredentialStatusRecord"];
+            /** @description On `unchanged`: the level the record still holds. */
+            level?: string;
+            /** @description On `unchanged`: what the evidence reached today. */
+            evaluated?: string;
+            /** @description On `unchanged`: the policy's reason, where it gave one. */
+            reason?: string;
         };
         /** @description An applicant with no foundational identifier. There is deliberately no identifier, name or contact field: the register cannot verify this person and keeps nothing that says who they are. */
         ReferralRequest: {

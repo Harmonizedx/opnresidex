@@ -1418,7 +1418,80 @@ paths:
                 properties:
                   residentId: { type: string }
                   credentialStatus: { $ref: '#/components/schemas/CredentialStatusRecord' }
+                  previous:
+                    type: array
+                    description: >-
+                      Credentials this record held before the current one, oldest first, and
+                      how each ended. Present only where a credential has been replaced
+                      (`POST /residency/{residentId}/residence-evidence`). Who decided is
+                      not here: this route is open.
+                    items:
+                      type: object
+                      required: [status]
+                      properties:
+                        status: { $ref: '#/components/schemas/CredentialStatus' }
+                        at: { type: string, format: date-time }
+                        reason: { type: string }
+                        supersededBy: { type: string, description: The credential that replaced it. }
         '404': { description: Unknown residentId }
+  /residency/{residentId}/residence-evidence:
+    post:
+      tags: [residency]
+      summary: Add residence evidence to somebody already enrolled
+      description: >-
+        A person enrolled at the level their evidence reached has no other way to raise it: a
+        repeat enrolment returns the record they already have. Here an officer attests more.
+        The evidence is evaluated under the jurisdiction's residence policy together with what
+        the record already holds, exactly as evidence is at enrolment: ceilings, recency and
+        unit match apply, and evidence of a method only an outside authority can give is
+        discarded.
+
+
+        Where the level rises, the answer is `upgraded` and carries a new credential under a
+        fresh status index. The credential it replaces is marked `REPLACED`, points to its
+        successor, stops verifying, and is listed on
+        `GET /residency/{residentId}/credential`. The relationship records the officer as the
+        decider. Where the level does not rise, the answer is `unchanged`: nothing is written,
+        no credential is issued, and no refusal is recorded.
+
+
+        It adds evidence of residence and decides nothing else: the request has no identifier,
+        binding, unit, address or mode, and a level is never lowered. It is refused for a
+        residency that is not ACTIVE, a credential that is suspended or revoked, and a person
+        whose identity link is disputed. No address authority is asked on this route.
+
+
+        Off by default. Answers 404 unless the jurisdiction sets
+        `enrolment.addEvidence.enabled`. Requires the `registrar` role.
+      security: [{ operatorKey: [] }, { operatorToken: [] }, { adminKey: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ResidentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddResidenceEvidenceRequest'
+      responses:
+        '200':
+          description: The level rose and the credential was replaced, or nothing changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddResidenceEvidenceResult'
+        '400':
+          description: >-
+            An undeclared property, or the request could not be acted on: `error` is
+            `NO_RESIDENCE_EVIDENCE`, `RELATIONSHIP_NOT_ACTIVE`, `IDENTITY_LINK_DISPUTED`,
+            `CREDENTIAL_SUSPENDED`, `CREDENTIAL_REVOKED`, `CREDENTIAL_EXPIRED` or
+            `RECORD_HAS_NO_CREDENTIAL`. Nothing changed and no refusal is recorded.
+        '401': { description: Operator authentication required }
+        '403': { description: The operator lacks the `registrar` role }
+        '404': { description: Unknown residentId, or the jurisdiction has not enabled adding evidence }
+        '409':
+          description: >-
+            `CREDENTIAL_CHANGED_CONCURRENTLY`: another officer replaced the same credential
+            while this request ran, and theirs stands. Read the record and decide again.
   /residency/{residentId}/reconcile:
     post:
       tags: [residency]
@@ -4649,6 +4722,43 @@ components:
             capturedAt: { type: string, format: date-time }
             capturedBy: { type: string }
         updatedAt: { type: [string, 'null'], format: date-time }
+    AddResidenceEvidenceRequest:
+      type: object
+      description: >-
+        What an officer attests about where an enrolled resident lives. There is deliberately
+        no identifier, binding, unit, address or mode: this adds evidence of residence and
+        decides nothing else.
+      required: [residenceEvidence]
+      properties:
+        residenceEvidence:
+          type: array
+          maxItems: 10
+          items: { $ref: '#/components/schemas/ResidenceEvidence' }
+          description: Judged by the engine under the jurisdiction's residence policy.
+        residenceSince:
+          type: string
+          format: date
+          description: When the resident says residence began. Used only where the record states no start.
+        holderId:
+          type: string
+          maxLength: 128
+          description: A did:key the holder controls, for the replacement credential.
+    AddResidenceEvidenceResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [upgraded, unchanged]
+        residentId: { type: string, description: 'On `upgraded`.' }
+        from: { type: string, description: 'On `upgraded`: the level the record held.', example: RAL1 }
+        to: { type: string, description: 'On `upgraded`: the level it holds now.', example: RAL2 }
+        method: { type: string, description: 'On `upgraded`: the evidence method the level rests on.' }
+        credentialJwt: { type: string, description: 'On `upgraded`: the credential that replaces the old one.' }
+        credentialStatus: { $ref: '#/components/schemas/CredentialStatusRecord' }
+        level: { type: string, description: 'On `unchanged`: the level the record still holds.' }
+        evaluated: { type: string, description: 'On `unchanged`: what the evidence reached today.' }
+        reason: { type: string, description: 'On `unchanged`: the policy''s reason, where it gave one.' }
     ReferralRequest:
       type: object
       description: >-

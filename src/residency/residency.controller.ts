@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   BadRequestException,
+  ConflictException,
   Body,
   Controller,
   Delete,
@@ -27,6 +28,7 @@ import { operatorActor } from '../core/operator/operator';
 import { PlatformService } from '../platform/platform.service';
 import { residentIdPattern } from '../core/residency/resident-id';
 import {
+  AddResidenceEvidenceDto,
   CaptureDto,
   CredentialTransitionDto,
   IdDocumentDto,
@@ -44,6 +46,7 @@ import {
   CredentialDeliveryDto,
 } from './dto/residency.dto';
 import { LinkOutcome } from '../core/identity/identity-link';
+import { DEFAULT_METHOD_CEILING } from '../core/proofing/residence';
 import {
   CapturePolicy,
   PortraitMatch,
@@ -87,6 +90,18 @@ function printableAttributes(
     out[decl.key] = units.find((u) => u.code === out[decl.key])?.name ?? out[decl.key];
   }
   return out;
+}
+
+/** The distinct evidence methods a request offered, from the known vocabulary only. */
+function offeredMethods(evidence: unknown): string[] {
+  if (!Array.isArray(evidence)) return [];
+  const known = new Set<string>(Object.keys(DEFAULT_METHOD_CEILING));
+  const seen = new Set<string>();
+  for (const ev of evidence) {
+    const method = ev && typeof ev === 'object' ? (ev as { method?: unknown }).method : undefined;
+    if (typeof method === 'string' && known.has(method)) seen.add(method);
+  }
+  return [...seen].sort();
 }
 
 @Controller('residency')
@@ -474,6 +489,84 @@ export class ResidencyController {
       },
     });
     return document;
+  }
+
+  /**
+   * Add residence evidence to somebody already enrolled (ADR-0021 s.6).
+   *
+   * The officer attests more about where the person lives. It is evaluated under the
+   * jurisdiction's residence policy together with what the record already holds. Where the
+   * level rises, the answer carries a new credential and the old one is `REPLACED`; where it
+   * does not, nothing changes and the answer says what the evidence reached. Either way the
+   * attempt is audited: the levels and the methods offered, never the evidence.
+   *
+   * 404 where the jurisdiction has not enabled it, so a deployment that has not is exactly
+   * as it was.
+   */
+  @UseGuards(OperatorGuard)
+  @RequireRoles('registrar')
+  @Post(':residentId/residence-evidence')
+  @HttpCode(200)
+  async addResidenceEvidence(
+    @Req() req: RequestWithOperator,
+    @Param('residentId') residentId: string,
+    @Body() body: AddResidenceEvidenceDto,
+  ) {
+    const operator = requireOperator(req);
+    const { cfg } = await this.residentAndConfig(residentId);
+    if (!cfg.enrolment.addEvidence.enabled) {
+      throw new NotFoundException('Adding residence evidence is not enabled for this jurisdiction');
+    }
+    if (!Array.isArray(body.residenceEvidence)) {
+      throw new BadRequestException({ error: 'NO_RESIDENCE_EVIDENCE' });
+    }
+
+    const result = await this.platform.getResidency().addResidenceEvidence(cfg, residentId, {
+      residenceEvidence: body.residenceEvidence,
+      residenceSince: body.residenceSince,
+      holderId: body.holderId,
+      decidedBy: operatorActor(operator),
+    });
+    // The replaced credential's bit was set by the engine; this publishes the list it is on.
+    if (result.status === 'upgraded') await this.platform.syncStatusList(cfg);
+
+    await this.platform.getAudit().record({
+      action: 'residency.evidence.add',
+      actor: operatorActor(operator),
+      target: residentId,
+      countryCode: cfg.countryCode,
+      outcome: result.status === 'upgraded' || result.status === 'unchanged' ? 'success' : 'failure',
+      metadata: {
+        status: result.status,
+        // Which kinds of evidence were offered, as a closed vocabulary. Never a reference,
+        // a unit or a date from them.
+        methodsOffered: offeredMethods(body.residenceEvidence),
+        ...(result.status === 'upgraded'
+          ? { from: result.from, to: result.to, method: result.method, credentialReplaced: true }
+          : {}),
+        ...(result.status === 'unchanged'
+          ? { level: result.level, evaluated: result.evaluated, reason: result.reason }
+          : {}),
+        ...(result.status === 'refused' ? { reason: result.reason } : {}),
+      },
+    });
+
+    if (result.status === 'unknown') throw new NotFoundException('Unknown residentId');
+    if (result.status === 'refused') {
+      const conflict = result.reason === 'CREDENTIAL_CHANGED_CONCURRENTLY';
+      if (conflict) throw new ConflictException({ error: result.reason });
+      throw new BadRequestException({ error: result.reason });
+    }
+    if (result.status === 'unchanged') return result;
+    return {
+      status: result.status,
+      residentId: result.residentId,
+      from: result.from,
+      to: result.to,
+      method: result.method,
+      credentialJwt: result.credentialJwt,
+      credentialStatus: result.record.credentialStatus,
+    };
   }
 
   /** The resident's record and their jurisdiction's config, or a 404. */
@@ -1058,7 +1151,16 @@ export class ResidencyController {
     if (!record) throw new NotFoundException('Unknown residentId');
     const cfg = this.platform.getConfig(record.countryCode)!;
     const status = await this.platform.getResidency().credentialStatusFor(cfg, residentId);
-    return { residentId, credentialStatus: status };
+    // Credentials this record held before, and how each ended (ADR-0021 s.6). What happened
+    // and when, and which credential took its place. Not who decided: that is on the record
+    // and in the audit log, for an operator, and this route is read by anybody.
+    const previous = (record.previousCredentials ?? []).map((p) => ({
+      status: p.status.status,
+      at: p.status.at,
+      reason: p.status.reason,
+      supersededBy: p.status.supersededBy,
+    }));
+    return { residentId, credentialStatus: status, ...(previous.length ? { previous } : {}) };
   }
 
   /**

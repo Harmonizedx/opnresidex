@@ -519,6 +519,22 @@ export class OpenResidencyClient {
   accessLog(body: RequestBody<Operation<'post', '/me/access-log'>>) {
     return this.request('post', '/me/access-log', { body });
   }
+  /**
+   * Operator action: needs the `registrar` role. Add residence evidence to somebody already
+   * enrolled. Where the level rises the answer is `upgraded` and carries a credential that
+   * replaces the old one; where it does not, `unchanged`, and nothing was written.
+   */
+  addResidenceEvidence(
+    residentId: string,
+    body: RequestBody<Operation<'post', '/residency/{residentId}/residence-evidence'>>,
+  ) {
+    return this.request('post', '/residency/{residentId}/residence-evidence', {
+      path: { residentId },
+      body,
+      auth: 'operator',
+    });
+  }
+
   // ---- enrolment capture (local fields, portrait, printed document) ----
   /** Operator action. What the enrolment counter holds for a resident beside the record. */
   capture(residentId: string) {

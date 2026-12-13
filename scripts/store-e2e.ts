@@ -184,6 +184,59 @@ async function main() {
   check('  the subjectRef is tombstoned', erased?.subjectRef === 'tombstone-store-e2e');
   check('  the status-list index is KEPT, so the credential stays revocable', erased?.statusListIndex === 7);
 
+  console.log('\na replaced credential stays answerable, and only one replacement stands (ADR-0021 s.6):');
+  {
+  const replaceable: ResidentRecord = {
+    ...fullRecord(),
+    id: '7b0f4c1e-2a3d-4e5f-8a9b-0c1d2e3f4a5b',
+    residentId: 'KT-REPL-0001-1' as ResidentRecord['residentId'],
+    subjectRef: 'tok_replacement',
+    credentialId: 'urn:uuid:credential-one',
+    statusListIndex: 21,
+    credentialStatus: { status: 'ACTIVE', at: '2026-03-01T00:00:00.000Z' },
+  };
+  await residency.save(replaceable);
+  const plain = await residency.findByResidentId(replaceable.residentId);
+  check('a record whose credential was never replaced has no history', plain?.previousCredentials === undefined);
+  const successor = (credentialId: string, statusListIndex: number): ResidentRecord => ({
+    ...replaceable,
+    credentialId,
+    statusListIndex,
+    credentialStatus: { status: 'ACTIVE', at: '2026-04-01T00:00:00.000Z' },
+    previousCredentials: [
+      {
+        credentialId: 'urn:uuid:credential-one',
+        statusListIndex: 21,
+        status: {
+          status: 'REPLACED',
+          at: '2026-04-01T00:00:00.000Z',
+          reason: 'Residence evidence added: RAL1 to RAL2',
+          authority: 'operator:Ward-Officer-7',
+          appealPath: 'Appeals office',
+          supersededBy: credentialId,
+        },
+      },
+    ],
+  });
+  const stale = await residency.saveIfCredential(successor('urn:uuid:credential-x', 30), 'urn:uuid:not-the-current-one');
+  check('a write that expects a credential the record no longer names writes nothing', stale === null && (await residency.findByResidentId(replaceable.residentId))?.credentialId === 'urn:uuid:credential-one');
+  const [firstWrite, secondWrite] = await Promise.all([
+    residency.saveIfCredential(successor('urn:uuid:credential-two', 22), 'urn:uuid:credential-one'),
+    residency.saveIfCredential(successor('urn:uuid:credential-three', 23), 'urn:uuid:credential-one'),
+  ]);
+  check('two replacements of one credential at once: exactly one is written', [firstWrite, secondWrite].filter(Boolean).length === 1);
+  const replaced = await residency.findByResidentId(replaceable.residentId);
+  const winner = (firstWrite ?? secondWrite)!;
+  check('  and the record names that one', replaced?.credentialId === winner.credentialId && replaced?.statusListIndex === winner.statusListIndex);
+  const kept = replaced?.previousCredentials?.[0];
+  check('the replaced credential survives the JSON column', replaced?.previousCredentials?.length === 1 && kept?.credentialId === 'urn:uuid:credential-one' && kept.statusListIndex === 21);
+  check('  with its status, reason, authority, appeal path and successor', kept?.status.status === 'REPLACED' && kept.status.authority === 'operator:Ward-Officer-7' && kept.status.appealPath === 'Appeals office' && kept.status.supersededBy === winner.credentialId && /RAL1 to RAL2/.test(kept.status.reason ?? ''));
+  check('  and the current credential\'s status is its own', replaced?.credentialStatus?.status === 'ACTIVE' && replaced.credentialStatus.supersededBy === undefined && replaced.credentialStatus.reason === undefined);
+  check('the current credential resolves to the person', (await residency.findByCredentialId(winner.credentialId!))?.residentId === replaceable.residentId);
+  check('  and so does the replaced one', (await residency.findByCredentialId('urn:uuid:credential-one'))?.residentId === replaceable.residentId);
+  check('  and one that was never issued resolves to nobody', (await residency.findByCredentialId('urn:uuid:credential-o')) === null);
+  }
+
   console.log('\na refusal survives, and keeps both actors apart:');
   const refusal: RefusalRecord = {
     reference: 'REF-AAAA-BBBB-CCCC-DDDD-EEEE',

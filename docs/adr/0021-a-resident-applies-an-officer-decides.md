@@ -1,7 +1,9 @@
 # 21. A resident applies; an officer decides
 
-- Status: Proposed — partly implemented. Sections 1 to 5 exist: `npm run smoke:applications`
-  asserts them, and the shipped Nigeria profile enables them. Section 6 is not built.
+- Status: Accepted (2026-12-13) — sections 1 to 6 are built. `npm run smoke:applications`
+  asserts sections 1 to 5, which the shipped Nigeria profile enables, and
+  `npm run smoke:add-evidence` asserts section 6, which is off unless a jurisdiction enables
+  it; see "As built". Section 7 lists what is deliberately left out and stays left out.
   "What the code does today" describes the code before any of it landed
 - Date: 2026-12-06
 - Relates to: [0006](0006-additive-migration-resident-facade.md), [0007](0007-residency-status-is-lifecycle.md), [0016](0016-applicants-without-a-foundational-identifier.md), [0019](0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)
@@ -203,6 +205,68 @@ address where one was given, and a contact number.
 **Limits.** An officer still has to meet every applicant. This shortens enrolment; it does
 not make it remote. Nothing here helps an applicant with no foundational identifier beyond
 recording that they applied (ADR-0016).
+
+## As built: section 6
+
+On 2026-12-13. The sections above are kept as written; this is what exists.
+
+`POST /residency/{residentId}/residence-evidence`, for a `registrar`, where the jurisdiction
+sets `enrolment.addEvidence.enabled`. It is off by default and the route then answers 404:
+section 6 changes what a credential in somebody's hands is worth, and a jurisdiction opts in
+to that as it does to applications.
+
+- **Evaluated with what the record already holds.** The record's own residence is offered to
+  the policy as the evidence it was, beside what the officer adds, so a corroboration rule
+  that needs two methods is met by one held and one added. The officer's evidence is filtered
+  exactly as a desk's is at enrolment: a method only an outside authority can give is
+  discarded, and so is the field that claims one answered.
+- **Where the level rises.** A credential is issued under a fresh status index. The
+  relationship keeps its start date and status, gains a reference to the new evidence, and
+  names the officer as decider and submitter. The record's `residence` is the newly evaluated
+  one.
+- **The replaced credential.** Marked `REPLACED` through the credential lifecycle, with the
+  officer as authority, the levels as the reason, the jurisdiction's appeal path, and
+  `supersededBy` naming its successor. Its own bit is set, so every copy of it stops
+  verifying, wallet copies included. A record names one credential and one index, so the
+  replaced one is kept in a new list on the record, `previousCredentials`, each entry with its
+  own index and the status it ended in; `GET /residency/{residentId}/credential` shows the
+  list without the officer's identity, because that route is open. A lookup by a replaced
+  credential's id still finds the person it was issued to.
+- **Where it does not rise.** Nothing is written, no credential is issued, and no refusal is
+  recorded: the person was refused nothing. The attempt is audited with what the evidence
+  reached.
+
+Decisions this section did not state:
+
+1. **A level is never lowered.** Evidence already on the record is re-read under today's
+   recency rule and may be worth less than it was. The comparison is against the level the
+   record states, so adding weak evidence to an old record changes nothing.
+2. **It decides residence and nothing else.** The request has no identifier, binding, unit,
+   address or mode. Moving somebody to another unit, or changing how they reside, is not
+   adding evidence. `residenceSince` is used only where the record states no start.
+3. **Who it is refused for.** A residency that is not `ACTIVE`; a credential that is
+   `SUSPENDED` or `REVOKED`, because replacing one would hand back at a higher level what
+   somebody took away; and a person whose identity link is disputed, as at enrolment. None
+   of these is recorded as a refusal against the person.
+4. **Two officers at once.** The record is written only if it still names the credential the
+   officer read. One replacement stands; the other is answered 409 and the credential it
+   minted has its bit set before anyone holds it.
+5. **The record is written before the bit is published**, the reverse of every other
+   credential transition. That write is what decides between two officers, so nothing can be
+   published before it. A process that died between the two steps would leave the old
+   credential verifying at the lower level for a person entitled to the higher one; the bit
+   is set the next time anything acts on that record's credential.
+6. **A provisional record stays provisional**, and a credential never collected under
+   `activateOn: first_delivery` can be replaced; its successor waits for delivery too.
+
+Not built for this section:
+
+- **Asking an address authority** (ADR-0022, ADR-0025). That needs the person's identifier,
+  which the register does not hold and this route does not take.
+- **Telling the resident.** No message is sent when a credential is replaced. The officer is
+  with them, and the deployment guide says to tell residents to collect the new one.
+- **Reaching it from an application.** An officer adds evidence by resident id. An
+  application for somebody already enrolled is still answered as `exists`.
 
 ## How this would be verified
 

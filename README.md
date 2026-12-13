@@ -637,8 +637,13 @@ This repository is the generic public infrastructure, not a single-country app:
   `npm run smoke:self-enrolment` asserts each of these; the routes are also limited per
   client address, which the HTTP suite run by `npm run test:sso-e2e` exercises.
 
-  What it does not do: a self-enrolled resident cannot later raise their residence level; a
-  resident cannot submit a document for somebody to assess; and response **timing** is not
+  A self-enrolled resident raises their residence level at a desk, where the jurisdiction
+  enables it (`enrolment.addEvidence.enabled`, off by default): an officer attests more, and
+  where that raises the level under the jurisdiction's own policy a new credential replaces
+  the old one, which stops verifying (ADR-0021 section 6; `npm run smoke:add-evidence`).
+
+  What it does not do: a resident cannot raise their own level or submit a document for
+  somebody to assess without an officer; and response **timing** is not
   equalised, so a patient observer may still tell a held identifier from an unknown one by
   how long a start takes.
 
