@@ -1805,6 +1805,15 @@ const countryConfigSchema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...at, 'key'], message: `attribute "${a.key}" is declared twice` });
       }
       attributeKeys.add(a.key);
+      // A name every object already answers to. Stored under it, a value could not be told
+      // from "no value", and the printed document would read a function where a ward goes.
+      if (a.key in {}) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...at, 'key'],
+          message: `"${a.key}" is a name built into every object and cannot be an attribute key; choose another.`,
+        });
+      }
       if ((ID_DOCUMENT_RECORD_FIELDS as readonly string[]).includes(a.key)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

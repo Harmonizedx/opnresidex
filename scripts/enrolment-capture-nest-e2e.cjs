@@ -172,8 +172,8 @@ async function main() {
     check('  and its capture reads as empty', plainCapture.status === 200 && Object.keys(plainCapture.body.attributes).length === 0 && plainCapture.body.portrait === null);
 
     // --- Enrolment with a declared capture ------------------------------------------------
-    const noAuth = await issue('ZZ', HELD_5, { attributes: { ward: 'W1' } }, {});
-    check('enrolment still needs an operator', noAuth.status === 401, String(noAuth.status));
+    const anonymous = await issue('ZZ', HELD_5, { attributes: { ward: 'W1' } }, {});
+    check('enrolment still needs an operator', anonymous.status === 401);
     const missing = await issue('ZZ', HELD_5, { attributes: { occupation: 'Farmer' } });
     check('a required attribute that is missing is a 400 naming it', missing.status === 400 && missing.body.error === 'ENROLMENT_ATTRIBUTE_REQUIRED' && missing.body.field === 'ward', missing.text.slice(0, 160));
     const undeclared = await issue('ZZ', HELD_5, { attributes: { ward: 'W1', religion: 'x' } });

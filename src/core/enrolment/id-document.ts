@@ -188,8 +188,12 @@ export function renderIdDocument(input: IdDocumentInput): RenderedIdDocument {
   // is left off: a printed blank reads as "unknown", which is not what absent means.
   const printable: { key: string; label: string; value: string }[] = [];
   for (const key of layout.fields) {
-    const value =
-      (input.record as Record<string, string | undefined>)[key] ?? input.attributes?.[key];
+    // Own properties only, and text only: a field named for something every object has
+    // would otherwise print it.
+    const own = (o: object | undefined) =>
+      o && Object.prototype.hasOwnProperty.call(o, key) ? (o as Record<string, unknown>)[key] : undefined;
+    const found = own(input.record) ?? own(input.attributes);
+    const value = typeof found === 'string' ? found : undefined;
     if (!value) continue;
     const label =
       layout.labels?.[key] ??
