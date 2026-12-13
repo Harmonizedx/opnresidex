@@ -13,10 +13,12 @@ import QRCode from 'qrcode';
  * can authenticate. Here the paper and the wallet verify by the same mechanism, so printing
  * cards does not build a second, weaker path that then has to be defended.
  *
- * The document is SVG. It prints at any size from any browser or card-printing workflow, the
- * QR is vector and stays sharp, and names are set in whatever font the printing machine has
- * for them. A PDF built on the standard PDF fonts cannot set a name outside Latin-1 at all --
- * the hooked letters of Hausa among them -- without shipping a font, and this ships none.
+ * The document is laid out once, as a list of drawing operations, and then written in the
+ * format the jurisdiction chose: SVG here, PDF in `id-document-pdf.ts`. Both draw the same
+ * operations, so the two cannot drift into showing different things. SVG prints from any
+ * browser in whatever font the printing machine has. PDF embeds a font, because the standard
+ * PDF fonts cannot set a name outside Latin-1 at all -- the hooked letters of Hausa among
+ * them -- and a document that prints a person's name wrongly is worse than none.
  */
 
 /** Fields every deployment has, taken from the resident's record. */
@@ -77,6 +79,59 @@ export interface IdDocumentInput {
   logo?: EmbeddedImage;
 }
 
+/** One thing to draw. Coordinates are in the layout's own units, origin top-left. */
+export type DrawingOp =
+  | { kind: 'rect'; x: number; y: number; width: number; height: number; fill: string }
+  | {
+      kind: 'image';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      image: EmbeddedImage;
+      /** `meet` shows all of it inside the box; `slice` fills the box and crops. */
+      fit: 'meet' | 'slice';
+    }
+  | {
+      kind: 'text';
+      text: string;
+      /** The anchor point, and the baseline. */
+      x: number;
+      y: number;
+      size: number;
+      /** The line is squeezed to this width when it would run past it. */
+      maxWidth: number;
+      weight: 'normal' | 'semibold' | 'bold';
+      fill: string;
+      anchor: 'start' | 'middle';
+      letterSpacing?: number;
+    }
+  | {
+      kind: 'qr';
+      x: number;
+      y: number;
+      side: number;
+      /** Modules per side, without the quiet zone. */
+      modules: number;
+      /** Row-major: whether each module is dark. */
+      dark: boolean[];
+      /** Quiet-zone width in modules, on every side. */
+      quiet: number;
+    };
+
+/** A laid-out document, ready to be written in any format. */
+export interface IdDocumentDrawing {
+  width: number;
+  height: number;
+  /** What the document is, for a reader that cannot see it. */
+  label: string;
+  ops: DrawingOp[];
+  /** Exactly what the QR encodes. */
+  qrPayload: string;
+  /** The fields that are printed, in order. */
+  printed: string[];
+}
+
 export interface RenderedIdDocument {
   svg: string;
   /** Exactly what the printed QR encodes, so a caller can check it without a camera. */
@@ -96,76 +151,37 @@ function esc(text: string): string {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
-/**
- * The QR as one vector path. Drawn from the module matrix so it scales without blurring,
- * with the four-module quiet zone the symbol needs to be found by a cheap camera.
- */
-function qrSymbol(payload: string, mode: 'full' | 'pointer', x: number, y: number, side: number): string {
-  // Same error-correction levels as `encodeCredentialQr`, so the printed symbol is the one
-  // that encoder would have produced for this payload.
-  const qr = QRCode.create(payload, { errorCorrectionLevel: mode === 'full' ? 'M' : 'Q' });
-  const n = qr.modules.size;
-  const quiet = 4;
-  let d = '';
-  for (let row = 0; row < n; row++) {
-    for (let col = 0; col < n; col++) {
-      if (qr.modules.get(row, col)) d += `M${col + quiet} ${row + quiet}h1v1h-1z`;
-    }
-  }
-  const total = n + quiet * 2;
-  return (
-    `<svg x="${round(x)}" y="${round(y)}" width="${round(side)}" height="${round(side)}" ` +
-    `viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges">` +
-    `<rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#000000"/></svg>`
-  );
-}
-
-/** Set one line of text, squeezed to fit `maxWidth` when it would otherwise run past it. */
-function line(
-  text: string,
-  x: number,
-  y: number,
-  size: number,
-  maxWidth: number,
-  attrs: string,
-): string {
-  // No font metrics are available here, so the width is an estimate, deliberately a wide
-  // one: a line that is squeezed slightly early is legible, one that runs off the card is not.
-  const estimated = text.length * size * 0.6;
-  const fit = estimated > maxWidth ? ` textLength="${round(maxWidth)}" lengthAdjust="spacingAndGlyphs"` : '';
-  return `<text x="${round(x)}" y="${round(y)}" font-size="${round(size)}" ${attrs}${fit}>${esc(text)}</text>`;
-}
+/** The quiet zone a QR symbol needs to be found by a cheap camera, in modules. */
+const QR_QUIET_ZONE = 4;
 
 /**
- * Render the document. Pure: the same input gives the same SVG, and nothing is read from
- * anywhere but the input.
+ * Lay the document out. Pure: the same input gives the same drawing, and nothing is read from
+ * anywhere but the input. Every format is written from what this returns.
  */
-export function renderIdDocument(input: IdDocumentInput): RenderedIdDocument {
+export function layoutIdDocument(input: IdDocumentInput): IdDocumentDrawing {
   const { layout } = input;
   const [width, height] = layout.size;
   const pad = width * 0.06;
   const inner = width - pad * 2;
-  const font = `font-family="'Noto Sans', 'DejaVu Sans', Arial, sans-serif"`;
-  const parts: string[] = [];
+  const ops: DrawingOp[] = [];
 
-  parts.push(`<rect width="${width}" height="${height}" fill="#ffffff"/>`);
+  ops.push({ kind: 'rect', x: 0, y: 0, width, height, fill: '#ffffff' });
 
   // Header band: the logo, then who issued it.
   const band = height * 0.14;
-  parts.push(`<rect width="${width}" height="${round(band)}" fill="${esc(layout.palette.primary)}"/>`);
-  parts.push(`<rect y="${round(band)}" width="${width}" height="${round(height * 0.012)}" fill="${esc(layout.palette.accent)}"/>`);
+  ops.push({ kind: 'rect', x: 0, y: 0, width, height: band, fill: layout.palette.primary });
+  ops.push({ kind: 'rect', x: 0, y: band, width, height: height * 0.012, fill: layout.palette.accent });
   let headingX = pad;
   if (input.logo) {
     const side = band * 0.72;
-    parts.push(
-      `<image x="${round(pad)}" y="${round((band - side) / 2)}" width="${round(side)}" height="${round(side)}" ` +
-        `preserveAspectRatio="xMidYMid meet" href="data:${esc(input.logo.mime)};base64,${input.logo.data}"/>`,
-    );
+    ops.push({ kind: 'image', x: pad, y: (band - side) / 2, width: side, height: side, image: input.logo, fit: 'meet' });
     headingX = pad + side + pad * 0.5;
   }
-  parts.push(
-    line(layout.title ?? input.issuerName, headingX, band * 0.6, band * 0.26, width - headingX - pad, `${font} font-weight="700" fill="#ffffff"`),
-  );
+  const label = layout.title ?? input.issuerName;
+  ops.push({
+    kind: 'text', text: label, x: headingX, y: band * 0.6, size: band * 0.26,
+    maxWidth: width - headingX - pad, weight: 'bold', fill: '#ffffff', anchor: 'start',
+  });
 
   // The QR sits at the bottom, sized first so the fields know how much room is left.
   const footerSize = height * 0.022;
@@ -178,10 +194,7 @@ export function renderIdDocument(input: IdDocumentInput): RenderedIdDocument {
   const textX = portraitSide ? pad + portraitSide + pad * 0.6 : pad;
   const textWidth = width - textX - pad;
   if (input.portrait && layout.showPortrait) {
-    parts.push(
-      `<image x="${round(pad)}" y="${round(y)}" width="${round(portraitSide)}" height="${round(portraitSide * 1.25)}" ` +
-        `preserveAspectRatio="xMidYMid slice" href="data:${esc(input.portrait.mime)};base64,${input.portrait.data}"/>`,
-    );
+    ops.push({ kind: 'image', x: pad, y, width: portraitSide, height: portraitSide * 1.25, image: input.portrait, fit: 'slice' });
   }
 
   // One label and one value per field, in the jurisdiction's order. A field with no value
@@ -195,37 +208,104 @@ export function renderIdDocument(input: IdDocumentInput): RenderedIdDocument {
     const found = own(input.record) ?? own(input.attributes);
     const value = typeof found === 'string' ? found : undefined;
     if (!value) continue;
-    const label =
+    const fieldLabel =
       layout.labels?.[key] ??
       input.attributeLabels?.[key] ??
       (DEFAULT_LABELS as Record<string, string>)[key] ??
       key;
-    printable.push({ key, label, value });
+    printable.push({ key, label: fieldLabel, value });
   }
   const available = qrY - y - height * 0.02;
   const rowHeight = printable.length ? Math.min(height * 0.075, available / printable.length) : 0;
   const labelSize = rowHeight * 0.3;
   const valueSize = rowHeight * 0.44;
   for (const field of printable) {
-    parts.push(line(field.label.toUpperCase(), textX, y + labelSize, labelSize, textWidth, `${font} fill="#555555" letter-spacing="0.5"`));
-    parts.push(line(field.value, textX, y + labelSize + valueSize * 1.1, valueSize, textWidth, `${font} font-weight="600" fill="#111111"`));
+    ops.push({
+      kind: 'text', text: field.label.toUpperCase(), x: textX, y: y + labelSize, size: labelSize,
+      maxWidth: textWidth, weight: 'normal', fill: '#555555', anchor: 'start', letterSpacing: 0.5,
+    });
+    ops.push({
+      kind: 'text', text: field.value, x: textX, y: y + labelSize + valueSize * 1.1, size: valueSize,
+      maxWidth: textWidth, weight: 'semibold', fill: '#111111', anchor: 'start',
+    });
     y += rowHeight;
   }
 
-  parts.push(qrSymbol(input.qrPayload, input.qrMode, (width - qrSide) / 2, qrY, qrSide));
+  // Same error-correction levels as `encodeCredentialQr`, so the printed symbol is the one
+  // that encoder would have produced for this payload.
+  const qr = QRCode.create(input.qrPayload, { errorCorrectionLevel: input.qrMode === 'full' ? 'M' : 'Q' });
+  const modules = qr.modules.size;
+  const dark: boolean[] = [];
+  for (let row = 0; row < modules; row++) {
+    for (let col = 0; col < modules; col++) dark.push(!!qr.modules.get(row, col));
+  }
+  ops.push({ kind: 'qr', x: (width - qrSide) / 2, y: qrY, side: qrSide, modules, dark, quiet: QR_QUIET_ZONE });
 
   let footerY = height - pad - footerHeight + footerSize * 1.2;
   for (const text of layout.footer) {
-    parts.push(
-      line(text, width / 2, footerY, footerSize, inner, `${font} fill="#444444" text-anchor="middle"`),
-    );
+    ops.push({
+      kind: 'text', text, x: width / 2, y: footerY, size: footerSize,
+      maxWidth: inner, weight: 'normal', fill: '#444444', anchor: 'middle',
+    });
     footerY += footerSize * 1.5;
   }
 
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
-    `viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(layout.title ?? input.issuerName)}">` +
-    parts.join('') +
-    `</svg>`;
-  return { svg, qrPayload: input.qrPayload, printed: printable.map((p) => p.key) };
+  return { width, height, label, ops, qrPayload: input.qrPayload, printed: printable.map((p) => p.key) };
+}
+
+const SVG_FONT = `font-family="'Noto Sans', 'DejaVu Sans', Arial, sans-serif"`;
+const SVG_WEIGHT = { normal: '', semibold: ' font-weight="600"', bold: ' font-weight="700"' } as const;
+
+function svgOf(op: DrawingOp): string {
+  switch (op.kind) {
+    case 'rect': {
+      const at = (op.x ? ` x="${round(op.x)}"` : '') + (op.y ? ` y="${round(op.y)}"` : '');
+      return `<rect${at} width="${round(op.width)}" height="${round(op.height)}" fill="${esc(op.fill)}"/>`;
+    }
+    case 'image':
+      return (
+        `<image x="${round(op.x)}" y="${round(op.y)}" width="${round(op.width)}" height="${round(op.height)}" ` +
+        `preserveAspectRatio="xMidYMid ${op.fit}" href="data:${esc(op.image.mime)};base64,${op.image.data}"/>`
+      );
+    case 'text': {
+      // No font metrics are available here, so the width is an estimate, deliberately a wide
+      // one: a line squeezed slightly early is legible, one that runs off the card is not.
+      const estimated = op.text.length * op.size * 0.6;
+      const fit = estimated > op.maxWidth ? ` textLength="${round(op.maxWidth)}" lengthAdjust="spacingAndGlyphs"` : '';
+      const attrs =
+        `${SVG_FONT}${SVG_WEIGHT[op.weight]} fill="${esc(op.fill)}"` +
+        (op.letterSpacing ? ` letter-spacing="${op.letterSpacing}"` : '') +
+        (op.anchor === 'middle' ? ' text-anchor="middle"' : '');
+      return `<text x="${round(op.x)}" y="${round(op.y)}" font-size="${round(op.size)}" ${attrs}${fit}>${esc(op.text)}</text>`;
+    }
+    case 'qr': {
+      // One vector path, so the symbol scales without blurring.
+      let d = '';
+      for (let i = 0; i < op.dark.length; i++) {
+        if (op.dark[i]) d += `M${(i % op.modules) + op.quiet} ${Math.floor(i / op.modules) + op.quiet}h1v1h-1z`;
+      }
+      const total = op.modules + op.quiet * 2;
+      return (
+        `<svg x="${round(op.x)}" y="${round(op.y)}" width="${round(op.side)}" height="${round(op.side)}" ` +
+        `viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges">` +
+        `<rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#000000"/></svg>`
+      );
+    }
+  }
+}
+
+/** Write a drawing as SVG. */
+export function drawingToSvg(drawing: IdDocumentDrawing): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${drawing.width}" height="${drawing.height}" ` +
+    `viewBox="0 0 ${drawing.width} ${drawing.height}" role="img" aria-label="${esc(drawing.label)}">` +
+    drawing.ops.map(svgOf).join('') +
+    `</svg>`
+  );
+}
+
+/** Lay the document out and write it as SVG. */
+export function renderIdDocument(input: IdDocumentInput): RenderedIdDocument {
+  const drawing = layoutIdDocument(input);
+  return { svg: drawingToSvg(drawing), qrPayload: drawing.qrPayload, printed: drawing.printed };
 }

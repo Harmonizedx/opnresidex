@@ -39,11 +39,18 @@ dataProtection:
       effectiveFrom: '2026-01-01'
 
 # The printed document. Its QR is always the credential itself, so the paper verifies offline;
-# that is not configurable. Served as SVG by POST /residency/{residentId}/id-document.
+# that is not configurable. Served by POST /residency/{residentId}/id-document.
 idDocument:
   enabled: true
+  # svg (the default) prints from any browser. pdf is a fixed page with its font embedded,
+  # for a card printer or a print shop; the same layout either way.
+  format: pdf
+  # For pdf only. Omit both to embed the shipped font, which covers Latin (including Hausa,
+  # Yoruba and Igbo letters), Greek and Cyrillic. Name your own for any other script.
+  # font: assets/NotoSansArabic-Regular.ttf
+  # fontBold: assets/NotoSansArabic-Bold.ttf
   size: [350, 500]                 # CSS pixels at 96 per inch
-  logo: assets/state-logo.png      # .png, .jpg or .svg, relative to this directory, up to 512 kB
+  logo: assets/state-logo.png      # .png or .jpg (.svg for the svg format only), relative to this directory, up to 512 kB
   palette: { primary: '#006400', accent: '#FFD700' }
   # Record fields (residentId, fullName, givenName, familyName, dateOfBirth, gender,
   # subnationalUnit) and declared attribute keys, in printing order.

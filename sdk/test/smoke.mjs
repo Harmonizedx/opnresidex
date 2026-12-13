@@ -11,7 +11,12 @@ const calls = [];
 function fakeFetch(reply = { status: 200, body: { ok: true } }) {
   return async (url, init) => {
     calls.push({ url, ...init });
-    const text = reply.body === undefined ? '' : typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body);
+    const text =
+      reply.body === undefined
+        ? ''
+        : typeof reply.body === 'string' || reply.body instanceof Uint8Array
+          ? reply.body
+          : JSON.stringify(reply.body);
     return new Response(text, {
       status: reply.status,
       headers: { 'content-type': reply.contentType ?? 'application/json' },
@@ -87,6 +92,29 @@ const last = () => calls[calls.length - 1];
   const csv = await c.statisticsCsv();
   assert.equal(csv, 'a,b\r\n1,2\r\n');
   assert.equal(last().headers['accept'], 'text/csv');
+}
+
+// A PDF comes back as its bytes, not as text: bytes above 0x7F do not survive a text read.
+{
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0xe2, 0xe3, 0xcf, 0xd3, 0xff, 0x00, 0x80]);
+  const c = new OpenResidencyClient({
+    baseUrl: 'https://id.example.gov',
+    operatorKey: 'ork_x',
+    fetch: fakeFetch({ status: 200, body: pdf, contentType: 'application/pdf' }),
+  });
+  const doc = await c.idDocument('KT-ABCD-EFGH-1', 'aaa.bbb.ccc');
+  assert.ok(doc instanceof Uint8Array);
+  assert.deepEqual([...doc], [...pdf]);
+  assert.equal(last().url, 'https://id.example.gov/residency/KT-ABCD-EFGH-1/id-document');
+}
+// And an SVG document is still a string.
+{
+  const c = new OpenResidencyClient({
+    baseUrl: 'https://id.example.gov',
+    operatorKey: 'ork_x',
+    fetch: fakeFetch({ status: 200, body: '<svg/>', contentType: 'image/svg+xml; charset=utf-8' }),
+  });
+  assert.equal(await c.idDocument('KT-ABCD-EFGH-1', 'aaa.bbb.ccc'), '<svg/>');
 }
 
 // Errors carry the status and the parsed body.

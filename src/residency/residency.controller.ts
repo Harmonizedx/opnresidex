@@ -5,14 +5,16 @@ import {
   Controller,
   Delete,
   Get,
-  Header,
   HttpCode,
   NotFoundException,
   Param,
   Post,
   Put,
   Req,
+  Res,
   ServiceUnavailableException,
+  StreamableFile,
+  UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -50,7 +52,9 @@ import {
   readableCapture,
   saveCapture,
 } from '../core/enrolment/capture';
-import { renderIdDocument } from '../core/enrolment/id-document';
+import { IdDocumentInput, renderIdDocument } from '../core/enrolment/id-document';
+import { IdDocumentFontError, renderIdDocumentPdf } from '../core/enrolment/id-document-pdf';
+import type { Response } from 'express';
 import { encodeCredentialQr } from '../core/offline/qr';
 import { shortHash } from '../core/foundational/util';
 import { withoutLapsedEvidence } from '../core/residency/refusal';
@@ -369,12 +373,12 @@ export class ResidencyController {
   @RequireRoles('registrar')
   @Post(':residentId/id-document')
   @HttpCode(200)
-  @Header('content-type', 'image/svg+xml; charset=utf-8')
   async idDocument(
     @Req() req: RequestWithOperator,
+    @Res({ passthrough: true }) res: Response,
     @Param('residentId') residentId: string,
     @Body() body: IdDocumentDto,
-  ): Promise<string> {
+  ): Promise<string | StreamableFile> {
     const operator = requireOperator(req);
     const { record, cfg } = await this.residentAndConfig(residentId);
     if (!cfg.idDocument.enabled) throw new NotFoundException('No ID document is configured for this jurisdiction');
@@ -405,7 +409,7 @@ export class ResidencyController {
       integrity: shortHash(body.credential),
     });
     const unit = cfg.subnationalUnits.find((u) => u.code === record.subnationalUnit);
-    const rendered = renderIdDocument({
+    const input: IdDocumentInput = {
       layout: cfg.idDocument,
       issuerName: cfg.credential.issuerName,
       record: {
@@ -423,16 +427,53 @@ export class ResidencyController {
       qrMode: qr.mode,
       portrait: capture?.portrait ? { mime: capture.portrait.mime, data: capture.portrait.data } : undefined,
       logo: this.platform.idDocumentLogoFor(cfg) ?? undefined,
-    });
+    };
+    // The jurisdiction's format decides what is written; the layout is the same either way.
+    const fonts = this.platform.idDocumentFontsFor(cfg);
+    let printed: string[];
+    let document: string | StreamableFile;
+    if (cfg.idDocument.format === 'pdf' && fonts) {
+      try {
+        const pdf = await renderIdDocumentPdf(input, fonts);
+        printed = pdf.printed;
+        document = new StreamableFile(pdf.pdf, {
+          type: 'application/pdf',
+          disposition: `inline; filename="id-document-${residentId}.pdf"`,
+        });
+      } catch (e) {
+        if (!(e instanceof IdDocumentFontError)) throw e;
+        // A font that cannot print this resident's name. Refused, and said why, so the
+        // officer is not handed a document with the name set wrongly.
+        await this.platform.getAudit().record({
+          action: 'residency.id-document.render',
+          actor: operatorActor(operator),
+          target: residentId,
+          countryCode: cfg.countryCode,
+          outcome: 'failure',
+          metadata: { reason: e.code, format: 'pdf', missingCharacters: e.missing.length },
+        });
+        throw new UnprocessableEntityException({ error: e.code, message: e.message });
+      }
+    } else {
+      const svg = renderIdDocument(input);
+      printed = svg.printed;
+      document = svg.svg;
+      res.type('image/svg+xml; charset=utf-8');
+    }
     await this.platform.getAudit().record({
       action: 'residency.id-document.render',
       actor: operatorActor(operator),
       target: residentId,
       countryCode: cfg.countryCode,
       outcome: 'success',
-      metadata: { fields: rendered.printed, qr: qr.mode, portrait: !!capture?.portrait && cfg.idDocument.showPortrait },
+      metadata: {
+        fields: printed,
+        format: cfg.idDocument.format,
+        qr: qr.mode,
+        portrait: !!capture?.portrait && cfg.idDocument.showPortrait,
+      },
     });
-    return rendered.svg;
+    return document;
   }
 
   /** The resident's record and their jurisdiction's config, or a 404. */

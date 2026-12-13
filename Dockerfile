@@ -51,6 +51,8 @@ COPY --from=build /app/config ./config
 # The pinned JSON-LD contexts. Canonicalization resolves these from disk rather than
 # fetching them, so an image without them cannot issue ldp_vc credentials at all.
 COPY --from=build /app/contexts ./contexts
+# The font embedded in a PDF ID document where a jurisdiction names none of its own.
+COPY --from=build /app/assets ./assets
 COPY package*.json ./
 EXPOSE 3000
 CMD ["node", "dist/main.js"]

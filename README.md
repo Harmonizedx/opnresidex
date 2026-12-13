@@ -666,8 +666,10 @@ This repository is the generic public infrastructure, not a single-country app:
   captures is kept in a table of its own. The `Resident` model still holds only the minimized
   attributes carried into the credential, so nothing captured can reach a credential, a
   sign-in claim or the statistics export; `npm run smoke:enrolment-capture` asserts that
-  against issued credentials in both formats. The printed document is SVG, not PDF, and its QR
-  is the credential itself, which is what verifies offline. What it does not do: declared
+  against issued credentials in both formats. The printed document is SVG or PDF, as
+  the jurisdiction chooses, and its QR is the credential itself, which is what verifies offline.
+  A PDF embeds a font that covers Latin, Greek and Cyrillic, and is refused, not printed
+  wrongly, for a name in a script its font lacks. What it does not do: declared
   fields are not versioned, so a decision cannot be replayed against the field set in force
   when it was made; a stored portrait is an identity-document photograph and is never matched
   against by this software; and no adapter for a named id-assigning system ships. A card, a

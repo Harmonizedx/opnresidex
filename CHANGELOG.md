@@ -30,8 +30,13 @@ its own, `EnrolmentCapture` (additive migration `enrolment_capture`).
   and printable). `stored` does not load without `legalBasisRef` naming a declared legal
   basis. `DELETE /residency/{residentId}/capture/portrait` removes one.
 - **Printed ID document.** `idDocument` sets the size, palette, logo, fields, labels, title
-  and footer; `POST /residency/{residentId}/id-document` returns it as SVG. Its QR is the
-  credential itself, so the paper verifies offline as a wallet does.
+  and footer; `POST /residency/{residentId}/id-document` returns it as SVG, or as PDF where
+  `idDocument.format` is `pdf`. Its QR is the credential itself, so the paper verifies
+  offline as a wallet does. A PDF embeds its font: Noto Sans ships with the software
+  (`assets/fonts/`, SIL Open Font License 1.1) and covers Latin, including the hooked and
+  dotted letters of Hausa, Yoruba and Igbo, Greek and Cyrillic; `idDocument.font` names
+  another. A PDF whose font cannot set a character of the resident's name is refused
+  (422 `ID_DOCUMENT_GLYPH_MISSING`), never printed wrongly.
 - **Resident id from an outside system.** `residentIdSource.mode: external` asks a configured
   system for the id (`GENERIC_HTTP`, or an adapter installed with
   `installResidentIdSource()`), sends it only the fields about the person listed under
@@ -43,8 +48,9 @@ recorded as disclosures and appear in the resident's access log. Adds four audit
 SDK methods `capture`, `updateCapture`, `removePortrait` and `idDocument`,
 `config/examples/enrolment-capture.yaml`, and `npm run smoke:enrolment-capture`. A reverse
 proxy must allow a larger request body on the two routes that carry a photograph; see
-`docs/DEPLOY.md`. Not built: a PDF renderer, and capture from the self-service channel or an
-application.
+`docs/DEPLOY.md`. Adds the dependencies `pdfkit` and `fontkit`, and the SDK's `idDocument`
+returns the bytes of a PDF where one is served. Not built: capture from the self-service
+channel or an application.
 
 **A referral for an applicant with no foundational identifier (ADR-0016).** Such a person
 cannot be enrolled, and until now left with nothing. `POST /residency/referrals` (registrar)

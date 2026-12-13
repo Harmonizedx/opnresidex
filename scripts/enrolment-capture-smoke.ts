@@ -44,7 +44,8 @@ import {
   readableCapture,
   saveCapture,
 } from '../src/core/enrolment/capture';
-import { renderIdDocument } from '../src/core/enrolment/id-document';
+import { IdDocumentInput, layoutIdDocument, renderIdDocument } from '../src/core/enrolment/id-document';
+import { IdDocumentFontError, renderIdDocumentPdf } from '../src/core/enrolment/id-document-pdf';
 import type { BiometricMatchResult, BiometricMatcher, IdentityBiometricCapture } from '../src/core/proofing/biometric';
 import {
   GenericHttpResidentIdSource,
@@ -443,6 +444,77 @@ async function main() {
     });
     check('text is escaped: a name cannot close the element it is printed in', !hostile.svg.includes('<script>') && hostile.svg.includes('&lt;script&gt;') && hostile.svg.includes('a &amp; b'));
     check('a portrait is printed only where the layout says so', !hostile.svg.includes('data:image/jpeg'));
+  }
+
+  console.log('\nthe same document as PDF, with its font embedded:');
+  {
+    const fontDir = join(__dirname, '..', '..', 'assets', 'fonts');
+    const fonts = { regular: readFileSync(join(fontDir, 'NotoSans-Regular.ttf')), bold: readFileSync(join(fontDir, 'NotoSans-Bold.ttf')) };
+    const qr = await encodeCredentialQr(issued.credentialJwt, { residentId: issued.residentId, integrity: 'unused' });
+    // Real images this time: a PDF decodes what it embeds, where an SVG only points at it.
+    const png = { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' };
+    const input = (fullName: string, over: Partial<IdDocumentInput> = {}): IdDocumentInput => ({
+      layout: cfg.idDocument,
+      issuerName: cfg.credential.issuerName,
+      record: { residentId: issued.record.residentId, fullName, dateOfBirth: '1990-04-12', subnationalUnit: 'Katsina' },
+      attributes: { lga: 'DR', occupation: 'Trader' },
+      attributeLabels: Object.fromEntries(policy.attributes.map((a) => [a.key, a.label])),
+      qrPayload: qr.payload,
+      qrMode: qr.mode,
+      ...over,
+    });
+    const at = new Date('2026-01-01T00:00:00.000Z');
+    const hausa = 'Ɗanjuma Ƙofar-Sauri Ɓagwai';
+    const rendered = await renderIdDocumentPdf(input(hausa, { portrait: png, logo: png }), fonts, { compress: false, createdAt: at });
+    const text = rendered.pdf.toString('latin1');
+    check('it is a PDF', text.startsWith('%PDF-') && text.trimEnd().endsWith('%%EOF'));
+    check('  of the configured size, in points', /\/MediaBox \[0 0 262\.5 375\]/.test(text), (text.match(/\/MediaBox[^\n]*/) ?? [''])[0]);
+    check('  with both faces of the font embedded', (text.match(/\/FontFile2/g) ?? []).length === 2);
+    check('  and the portrait and the logo', (text.match(/\/Subtype \/Image/g) ?? []).length >= 2);
+    const svg = renderIdDocument(input(hausa));
+    check('it prints the same fields as the SVG, in the same order', rendered.printed.join() === svg.printed.join() && rendered.printed.length === 6);
+    check('  around the same QR payload', rendered.qrPayload === svg.qrPayload && parseQrPayload(rendered.qrPayload)?.kind === 'vc');
+    const darkModules = layoutIdDocument(input(hausa)).ops.flatMap((op) => (op.kind === 'qr' ? op.dark.filter(Boolean) : [])).length;
+    const squares = (text.match(/ re\n/g) ?? []).length;
+    check('  drawn as one square per dark module, so it stays vector', squares >= darkModules && squares <= darkModules + 12, `${squares} squares, ${darkModules} dark modules`);
+    const again = await renderIdDocumentPdf(input(hausa, { portrait: png, logo: png }), fonts, { compress: false, createdAt: at });
+    check('the same input at the same time gives the same bytes', again.pdf.equals(rendered.pdf));
+    const compressed = await renderIdDocumentPdf(input(hausa), fonts, { createdAt: at });
+    check('compressed by default', compressed.pdf.length < rendered.pdf.length);
+
+    let refusal: IdDocumentFontError | undefined;
+    try {
+      await renderIdDocumentPdf(input('محمد Bello'), fonts);
+    } catch (e) {
+      refusal = e as IdDocumentFontError;
+    }
+    check('a name the font cannot set is refused, not set wrongly', refusal?.code === 'ID_DOCUMENT_GLYPH_MISSING', String(refusal));
+    check('  naming the characters, and not the name', refusal?.missing.join('') === 'محد' || refusal?.missing.length === 3, refusal?.missing.join(','));
+    check('  and the message carries neither', !!refusal && !refusal.message.includes('Bello') && !refusal.message.includes('محمد'));
+    let notFont: IdDocumentFontError | undefined;
+    try {
+      await renderIdDocumentPdf(input('Amina'), { regular: Buffer.from('not a font') });
+    } catch (e) {
+      notFont = e as IdDocumentFontError;
+    }
+    check('a file that is not a font is refused', notFont?.code === 'ID_DOCUMENT_FONT_INVALID');
+    let badImage: IdDocumentFontError | undefined;
+    try {
+      await renderIdDocumentPdf(input('Amina', { portrait: { mime: 'image/jpeg', data: JPEG } }), fonts);
+    } catch (e) {
+      badImage = e as IdDocumentFontError;
+    }
+    check('a photograph that cannot be decoded is refused by name, not printed as a blank', badImage?.code === 'ID_DOCUMENT_IMAGE_INVALID', String(badImage));
+    const oneFace = await renderIdDocumentPdf(input('Amina'), { regular: fonts.regular }, { compress: false });
+    check('with one face supplied, everything is set in it', (oneFace.pdf.toString('latin1').match(/\/FontFile2/g) ?? []).length >= 1);
+
+    const svgLogo = loads(issuerDid, { idDocument: { enabled: true, format: 'pdf', logo: 'assets/logo.svg' } });
+    check('format: pdf with an SVG logo does not load', !!svgLogo && /SVG logo/.test(svgLogo), svgLogo ?? 'loaded');
+    const boldOnly = loads(issuerDid, { idDocument: { enabled: true, format: 'pdf', fontBold: 'fonts/Bold.ttf' } });
+    check('a bold face without a regular one does not load', !!boldOnly && /fontBold/.test(boldOnly), boldOnly ?? 'loaded');
+    const notTtf = loads(issuerDid, { idDocument: { enabled: true, format: 'pdf', font: 'fonts/font.woff2' } });
+    check('a font that is not .ttf or .otf does not load', !!notTtf && /\.ttf or \.otf/.test(notTtf), notTtf ?? 'loaded');
+    check('the format defaults to svg', config(issuerDid).idDocument.format === 'svg');
   }
 
   console.log('\nerasing a resident removes what was captured for them:');

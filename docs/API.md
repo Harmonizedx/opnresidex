@@ -60,7 +60,8 @@ Both routes require an authenticated operator (`registrar`; `admin` satisfies it
 - `DELETE /residency/{residentId}/capture/portrait` — remove the stored portrait and keep the
   rest. **Requires an operator** (`registrar`).
 - `POST /residency/{residentId}/id-document` `{ credential }` — the printed ID document, as
-  SVG, laid out from `idDocument`. The caller supplies the credential because the register
+  SVG or PDF (`idDocument.format`), laid out from `idDocument`. A PDF embeds its font, and a
+  name the font cannot set is a 422 `ID_DOCUMENT_GLYPH_MISSING`, not a wrongly printed name. The caller supplies the credential because the register
   keeps none; it is verified and must be this resident's. The QR on the document is that
   credential, so the paper verifies offline exactly as a wallet does. 404 where the
   jurisdiction has not enabled the document. **Requires an operator** (`registrar`).

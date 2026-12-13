@@ -533,16 +533,17 @@ export class OpenResidencyClient {
     return this.request('delete', '/residency/{residentId}/capture/portrait', { path: { residentId }, auth: 'operator' });
   }
   /**
-   * Operator action. The printed ID document, as an SVG string. Its QR is the credential
-   * passed here, which the server verifies and checks is this resident's.
+   * Operator action. The printed ID document, in the format the jurisdiction configured: an
+   * SVG string, or the bytes of a PDF. Its QR is the credential passed here, which the server
+   * verifies and checks is this resident's.
    */
-  idDocument(residentId: string, credential: string) {
+  idDocument(residentId: string, credential: string): Promise<string | Uint8Array> {
     return this.request('post', '/residency/{residentId}/id-document', {
       path: { residentId },
       body: { credential },
       auth: 'operator',
-      accept: 'image/svg+xml',
-    });
+      accept: 'application/pdf, image/svg+xml',
+    }) as Promise<string | Uint8Array>;
   }
 
   /**
@@ -868,8 +869,12 @@ export class OpenResidencyClient {
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
+    // A PDF is bytes. Read as text it would be decoded as UTF-8 and silently damaged, so a
+    // successful PDF response is returned as the bytes it is.
+    const contentType = res.headers.get('content-type') ?? '';
+    if (res.ok && contentType.startsWith('application/pdf')) return new Uint8Array(await res.arrayBuffer());
     const text = await res.text();
-    const isJson = (res.headers.get('content-type') ?? '').includes('json');
+    const isJson = contentType.includes('json');
     let parsed: unknown = text;
     if (isJson || headers.accept === 'application/json') {
       try {
