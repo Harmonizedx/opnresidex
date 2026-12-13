@@ -310,6 +310,8 @@ export interface paths {
          *     Always 200 with a `status`. `not_verified` is every failure before the identity source confirmed the applicant owns the identity -- an unknown or expired reference, a wrong code, an identifier the source rejected -- and carries no reason, so that a caller who has proved nothing cannot tell which identifiers exist or are enrolled. `exists` and `refused` are returned only after ownership is proved.
          *
          *     The jurisdiction's residence policy applies as it does at a desk. Where it requires evidence only an operator can give, the answer is `refused` with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE`, a reference to contest it with, and where to obtain human review.
+         *
+         *     Where the jurisdiction declares `enrolment.selfService.faceMatch: required`, the request also carries `faceCapture`. After the identity source has authenticated the owner, and never before, the capture is put to the jurisdiction's biometric authority against the portrait on the identity record. It is a step-up and never a substitute: an applicant needs both. A capture that is missing, does not match, or comes back without the authority's own statement that liveness was checked is `refused` with `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, a reference, and `desk`, where an officer will see the applicant. The capture is sent to the authority and is never stored, logged or audited. There is no field in which a caller can assert a match or liveness.
          */
         post: {
             parameters: {
@@ -1980,6 +1982,291 @@ export interface paths {
                     content?: never;
                 };
                 /** @description The operator lacks the `revoker` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                residentId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * What the enrolment counter holds for a resident beside the record
+         * @description The local fields the jurisdiction declared under `enrolment.attributes`, and the portrait where `enrolment.portrait.mode` is `stored`. None of it is on the resident's record, in the credential, in a sign-in claim or in the statistics export: it is kept in storage of its own.
+         *
+         *     Only what the jurisdiction declares today is returned. A field it has since stopped declaring, or a portrait kept under a mode it has since left, is not shown. The read is recorded as a disclosure and appears in the resident's own access log. Requires the `registrar` role.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The capture. Empty for a resident with none. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EnrolmentCapture"];
+                    };
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /**
+         * Correct or add to a resident's capture
+         * @description Attributes are merged: a field not named is left as it was, and a required attribute is not required again. A portrait replaces the one held, and is accepted only where the jurisdiction's mode is `stored`. Each value is held to its declaration. The audit entry names the fields changed and never their values. Requires the `registrar` role.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EnrolmentCaptureRequest"];
+                };
+            };
+            responses: {
+                /** @description The capture after the change. The portrait is summarised, not returned. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            residentId: string;
+                            attributes: {
+                                [key: string]: string;
+                            };
+                            portrait: {
+                                mime?: string;
+                                /** Format: date-time */
+                                capturedAt?: string;
+                            } | null;
+                            /** Format: date-time */
+                            updatedAt: string | null;
+                        };
+                    };
+                };
+                /** @description An undeclared property, or the engine refused the capture: `error` is one of `ENROLMENT_ATTRIBUTES_NOT_DECLARED`, `ENROLMENT_ATTRIBUTE_UNDECLARED`, `ENROLMENT_ATTRIBUTE_INVALID`, `PORTRAIT_NOT_ACCEPTED`, `PORTRAIT_NOT_STORED`, `PORTRAIT_TOO_LARGE` or `PORTRAIT_INVALID`, with `field` naming the attribute. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The request is larger than the jurisdiction's portrait limit allows */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/capture/portrait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a resident's stored portrait
+         * @description Removes the photograph and keeps the rest of the capture. Requires the `registrar` role.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Removed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            residentId: string;
+                            removed: boolean;
+                        };
+                    };
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unknown residentId */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/residency/{residentId}/id-document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The printed ID document for a resident, as SVG
+         * @description Rendered from the jurisdiction's `idDocument` configuration: size, palette, logo, fields, labels and footer. The QR on it is the credential itself (or its pointer form when the credential is too large for one code), never a block of the person's fields beside a link, so the paper verifies offline by the same mechanism a wallet does.
+         *
+         *     The caller supplies the credential, because the register does not keep one. It is verified, and must be this resident's, before anything is drawn. Requires the `registrar` role. Answers 404 where the jurisdiction has not enabled the document.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    residentId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description The resident's credential (VC-JWT), as issued. */
+                        credential: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description The document */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/svg+xml": string;
+                    };
+                };
+                /** @description `CREDENTIAL_NOT_VALID` (it does not verify; `reason` says why) or `CREDENTIAL_NOT_THIS_RESIDENT`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Operator authentication required */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The operator lacks the `registrar` role */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -7128,6 +7415,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/interaction/{uid}/enrol/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin a self-enrolment from a service's sign-in page
+         * @description For a relying party the jurisdiction listed under `enrolment.selfService.entryPoints`: a person who is not yet on the register enrols from that service's sign-in page and is returned to it signed in. The hand-in is the service's ordinary authorization request, which names no person and carries no identifier, unit, binding or residence claim; everything about the applicant is typed by the applicant here. The service and the return address are taken from the interaction, never from this body.
+         *
+         *     Behaves as `POST /enrolment/self/start` does, with the same limits and the same silence about which identifiers exist. 404 for a service that is not listed, a jurisdiction that has not enabled self-enrolment, and a request without the interaction cookie.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description The interaction id oidc-provider minted when the authorization request at `GET /oidc/auth` needed a human step. It arrives in the redirect the provider issues and is echoed in the resume URL `/oidc/auth/{uid}`; the interaction itself is looked up from the provider's `_interaction` cookie, not from this value. */
+                    uid: components["parameters"]["InteractionUid"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EntryEnrolStartRequest"];
+                };
+            };
+            responses: {
+                /** @description The enrolment was started */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            reference: string;
+                            /** Format: date-time */
+                            expiresAt: string;
+                        };
+                    };
+                };
+                /** @description Malformed body, an undeclared unit, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not an entry point */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address, too many starts for this identifier today, or too many enrolments already waiting */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/interaction/{uid}/enrol/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete it, and sign the resident in to the service that sent them
+         * @description Presents the reference with the one-time code and, where the jurisdiction requires a face match, a `faceCapture`. An applicant who is enrolled, or who proves they already were, is signed in: the answer is `signed_in` with `returnTo`, and following it resumes the authorization request, which ends at the redirect URI that service registered. The sign-in is recorded with `amr` `[otp]`, the identity source's code to the owner's registered device, and `bio` beside it where a face match was passed. The credential is not returned here.
+         *
+         *     Every other outcome is exactly what `POST /enrolment/self/complete` returns, and signs nobody in.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description The interaction id oidc-provider minted when the authorization request at `GET /oidc/auth` needed a human step. It arrives in the redirect the provider issues and is echoed in the resume URL `/oidc/auth/{uid}`; the interaction itself is looked up from the provider's `_interaction` cookie, not from this value. */
+                    uid: components["parameters"]["InteractionUid"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EntryEnrolCompleteRequest"];
+                };
+            };
+            responses: {
+                /** @description The outcome */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EntryEnrolOutcome"];
+                    };
+                };
+                /** @description Malformed body, or a field the request schema does not declare */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not an entry point */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too many requests from this address */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The identity source is not configured for this deployment */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/interaction/{uid}/webauthn/authenticate/start": {
         parameters: {
             query?: never;
@@ -7265,6 +7708,8 @@ export interface paths {
         /**
          * Approve the consent screen and resume the OIDC flow
          * @description Browser-only; the consent page's Allow button posts here with no body. Reuses the grant an active consent for this relying party already holds, or mints one, adds the requested scopes, and writes a consent record with `evidence.method` `sso_consent_screen` and `evidence.reference` `interaction:{uid}`, so a disputed grant can be checked against the session it was approved in. The `openid` scope is recorded as the `subject_identifier` data category. If the consent register refuses the grant, a freshly minted grant is destroyed and the interaction is not finished. The interaction cookie must accompany the request.
+         *
+         *     Where the relying party has a `minimumResidenceLevel` and the resident's record is below it, the sign-in still completes: that service's sector scope is recorded on the grant as rejected and left out of the consent record, every other requested scope is granted, and the consent page has said what is withheld, why, and where the level is raised. A relying party with a minimum is the only kind that receives the `residence_level` and `residence_method` claims, and `residence_level` is recorded as a data category of its consent. A grant written when the answer was different is destroyed and replaced, not reused.
          */
         post: {
             parameters: {
@@ -7725,9 +8170,46 @@ export interface components {
             addressVerification?: components["schemas"]["AddressCheck"];
             /** @description The applicant's contact number. Only an E.164 value (`+` followed by 7-15 digits) is kept; anything else passes validation and is silently discarded. Stored as a hash for USSD matching, and as ciphertext only under `contactDirectory.mode: encrypted`. Never written to the credential, the audit log or any response. */
             phone?: string;
+            /** @description Local fields the jurisdiction declared under `enrolment.attributes`, by key. Each value is held to its declaration, a required one must be present, and an undeclared key is refused (400, before anything is verified or issued). Stored beside the record, never on it, and never in the credential. */
+            attributes?: {
+                [key: string]: string;
+            };
+            portrait?: components["schemas"]["Portrait"];
             /** @description The reference of an earlier referral for this person (`POST /residency/referrals`). The residence evidence kept from that visit is counted beside whatever this request carries, under the same policy, and the referral is marked completed when a credential is issued. It contributes nothing about identity. A reference that names no open referral returns `rejected` with `REFERRAL_NOT_FOUND` or `REFERRAL_ALREADY_COMPLETED`, and no refusal is recorded for it. */
             referralReference?: string;
             offline?: boolean;
+        };
+        /** @description A photograph taken at the desk. Accepted only where `enrolment.portrait.mode` is `transient` (matched and discarded) or `stored` (kept, under the declared legal basis). The bytes must be the image type stated. */
+        Portrait: {
+            /** @enum {string} */
+            mime: "image/jpeg" | "image/png";
+            /** @description Base64. */
+            data: string;
+        };
+        EnrolmentCaptureRequest: {
+            attributes?: {
+                [key: string]: string;
+            };
+            portrait?: components["schemas"]["Portrait"];
+        };
+        EnrolmentCapture: {
+            residentId: string;
+            attributes: {
+                [key: string]: string;
+            };
+            portrait: {
+                /** @enum {string} */
+                mime?: "image/jpeg" | "image/png";
+                /** @description Base64. */
+                data?: string;
+                /** @description The legal basis in force when it was stored. */
+                legalBasisRef?: string;
+                /** Format: date-time */
+                capturedAt?: string;
+                capturedBy?: string;
+            } | null;
+            /** Format: date-time */
+            updatedAt: string | null;
         };
         /** @description An applicant with no foundational identifier. There is deliberately no identifier, name or contact field: the register cannot verify this person and keeps nothing that says who they are. */
         ReferralRequest: {
@@ -8579,6 +9061,8 @@ export interface components {
             /** @description A reference and a location capture for the jurisdiction's address authority. Samples, never evidence: what counts is the authority's answer, and only for the methods the jurisdiction listed under `enrolment.selfService.addressVerification.accepts`. */
             addressVerification?: components["schemas"]["AddressCheck"];
             phone?: string;
+            /** @description A live capture of the applicant's face, where the jurisdiction requires a match. A sample for the biometric authority, never evidence and never stored. Reduce the image before sending it: the request body is limited. */
+            faceCapture?: string;
         };
         SelfEnrolmentOutcome: {
             /** @enum {string} */
@@ -8606,10 +9090,38 @@ export interface components {
                 path: string;
                 withinDays?: number;
             };
+            /** @description Where an enrolment officer will see the applicant (`enrolment.deskPath`). Present when the refusal is `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`. */
+            desk?: string;
         } | {
             /** @enum {string} */
             status: "not_verified";
         };
+        /** @description Claims only, as for self-enrolment. No client, return address or country: those come from the authorization request the interaction belongs to. */
+        EntryEnrolStartRequest: {
+            subnationalUnit: string;
+            identifiers: {
+                [key: string]: string;
+            };
+        };
+        EntryEnrolCompleteRequest: {
+            reference: string;
+            /** @description The identifiers given at start, plus the one-time code. */
+            identifiers: {
+                [key: string]: string;
+            };
+            /** Format: date */
+            residenceSince?: string;
+            intentToReside?: boolean;
+            faceCapture?: string;
+        };
+        EntryEnrolOutcome: {
+            /** @enum {string} */
+            status: "signed_in";
+            /** @enum {string} */
+            enrolment: "issued" | "exists";
+            /** @description Where the browser goes next to resume the authorization request. */
+            returnTo: string;
+        } | components["schemas"]["SelfEnrolmentOutcome"];
         /** @description The identity an external OpenID Provider released, minimized. `authenticationRef` is an HMAC of the provider's pairwise subject under the deployment pepper -- never the raw `sub`, and NOT a residency `subjectRef` (ADR-0010). Any raw national identifier the provider released is withheld from this object entirely. */
         UpstreamIdentity: {
             authenticationRef: string;

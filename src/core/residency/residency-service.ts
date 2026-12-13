@@ -46,7 +46,9 @@ import {
 import { APPLICANT_SUBMITTER, automatedDecider, decisionModeFor } from './decision-mode';
 import { AssuranceRegistry } from '../assurance/registry';
 import { buildDefaultAssuranceRegistry } from '../assurance/profiles';
-import { generateResidentId } from './resident-id';
+import { generateResidentId, isValidResidentId, residentIdPattern } from './resident-id';
+import { ResidentIdSource, ResidentIdSourceField, disclosablePerson } from './resident-id-source';
+import type { CaptureStore } from '../enrolment/capture';
 import { erasureTombstone } from '../privacy/erasure';
 import {
   RetentionPolicy,
@@ -54,6 +56,8 @@ import {
   selectResidencyDue,
 } from '../privacy/retention';
 import {
+  BindingAttestation,
+  OwnerStepUpOutcome,
   ApplicantBinding,
   NO_BINDING,
   isBound,
@@ -239,6 +243,17 @@ export interface IssueResidencyRequest {
    * it is proved is returned without being recorded.
    */
   channel?: 'self_service';
+  /**
+   * Set only by `SelfEnrolmentService`, and read only on the self-service channel: a further
+   * check the jurisdiction demands of an applicant nobody is looking at (ADR-0019 s.3).
+   *
+   * Called once, after the identity source has authenticated the owner and never before, so
+   * that nothing about an identifier is put to a second authority on the word of a caller
+   * who has proved nothing. It is an addition: failing it refuses an applicant the source
+   * accepted, and passing it cannot stand in for the source. A function and not a field,
+   * because what it would otherwise carry is a live capture, and this request is logged.
+   */
+  ownerStepUp?: () => Promise<OwnerStepUpOutcome>;
 }
 
 /**
@@ -304,6 +319,13 @@ function retainableEvidence(ev: ResidenceEvidence): ResidenceEvidence {
   return out;
 }
 
+/**
+ * The refusal for a demanded face match that was not passed: no capture, no match, no
+ * liveness statement, or an authority that could not be asked. One reason for all of them,
+ * because the applicant's next step is the same: a desk.
+ */
+export const SELF_SERVICE_FACE_MATCH_UNAVAILABLE = 'SELF_SERVICE_FACE_MATCH_UNAVAILABLE';
+
 /** What a desk records for an applicant who has no foundational identifier (ADR-0016). */
 export type ReferralRequest = Pick<
   IssueResidencyRequest,
@@ -346,6 +368,8 @@ export type IssueResidencyResult =
       record: ResidentRecord;
       /** The address authorities asked, when any were. */
       addressChecks?: AddressCheckRecord[];
+      /** The step-up the jurisdiction demanded, when it did and the applicant passed it. */
+      stepUp?: BindingAttestation;
     }
   | { status: 'exists'; residentId: string; record: ResidentRecord }
   | { status: 'challenge'; challenge: { type: string; channel: string; challengeRef: string } }
@@ -366,6 +390,8 @@ export type IssueResidencyResult =
       ownerAuthenticated?: boolean;
       /** The address authorities asked before this refusal, when any were. */
       addressChecks?: AddressCheckRecord[];
+      /** Why a demanded step-up was not passed, and which authority was asked, for the audit. */
+      stepUpFailure?: { reason: string; source?: string };
     }
   | {
       /**
@@ -426,6 +452,17 @@ export class ResidencyService {
      * is a jurisdiction's own, unlike the deployment-wide biometric authority.
      */
     private addressAuthoritiesFor?: (cfg: CountryConfig) => AddressAuthority[],
+    /**
+     * The enrolment-capture layer (ADR-0005). Optional for the same additive reason: with
+     * neither, every id is minted here and nothing is captured beside the record, which is
+     * what every deployment did before these existed.
+     */
+    private capture: {
+      /** Where captured attributes and portraits are kept, so that erasure removes them. */
+      store?: CaptureStore;
+      /** The system that assigns resident ids, where a jurisdiction's come from outside. */
+      residentIdSourceFor?: (cfg: CountryConfig) => ResidentIdSource | null;
+    } = {},
   ) {}
 
   /**
@@ -848,6 +885,24 @@ export class ResidencyService {
 
     const identity = result.identity!;
 
+    // 3b. The step-up a jurisdiction demands of an unattended applicant (ADR-0019 s.3).
+    //
+    // After ownership and before anything else, including `exists`: where a face match is
+    // required, a caller holding only the owner's phone has not yet proved they are the
+    // owner, and is told nothing an owner would be told. A refusal here is recorded, because
+    // the source did authenticate somebody and that person is owed a reference and a desk.
+    let stepUp: BindingAttestation | undefined;
+    if (selfService && req.ownerStepUp) {
+      const outcome = await req.ownerStepUp();
+      if (!outcome.ok) {
+        const refused = await this.refuse(cfg, req, SELF_SERVICE_FACE_MATCH_UNAVAILABLE, identity.subjectRef);
+        return refused.status === 'rejected'
+          ? { ...refused, stepUpFailure: { reason: outcome.reason, source: outcome.source } }
+          : refused;
+      }
+      stepUp = outcome.attestation;
+    }
+
     // 4. One person per (provider subject) per deployment: idempotent issuance.
     //
     // Idempotency is now conditional on the relationship still holding. Returning `exists`
@@ -1046,8 +1101,16 @@ export class ResidencyService {
     // credential issued under the ended relationship keeps its bit, so that credential stays
     // revoked; reusing the index would resurrect a dead credential the moment the new one was
     // issued. Indices are only ever handed out by `nextStatusIndex`, so none is reused.
-    const residentId =
-      existing?.residentId ?? (await this.generateUniqueResidentId(cfg, req.subnationalUnit));
+    let residentId = existing?.residentId;
+    if (!residentId) {
+      const minted = await this.mintResidentId(cfg, req.subnationalUnit, identity);
+      // Not recorded as a refusal: the person met every rule, and what failed is the system
+      // that assigns the number. They are told to come back, not that they were refused.
+      if (!minted.ok) {
+        return { status: 'rejected', reason: minted.reason, ...(selfService ? { ownerAuthenticated: true } : {}) };
+      }
+      residentId = minted.id;
+    }
     const statusListIndex = await this.store.nextStatusIndex(cfg.countryCode);
     const unit = cfg.subnationalUnits.find((u) => u.code === req.subnationalUnit);
 
@@ -1099,6 +1162,9 @@ export class ResidencyService {
     const evidenceRefs = [
       `binding:${binding.method}${binding.ref ? `:${binding.ref}` : ''}`,
       `residence:${residence.method}:${residence.level}`,
+      // The step-up is a second attestation beside the binding, with the authority that gave
+      // it. The binding above keeps the one method it holds (ADR-0019 s.7).
+      ...(stepUp ? [`binding:${stepUp.method}:${stepUp.source}:liveness`] : []),
     ];
     const relationship = newRelationship({
       // Purpose is recorded because §4.3 requires it and never read by anything. A deployment
@@ -1177,6 +1243,7 @@ export class ResidencyService {
       credentialJwt: issued.jwt,
       record,
       ...(addressChecks ? { addressChecks } : {}),
+      ...(stepUp ? { stepUp } : {}),
     };
   }
 
@@ -1410,6 +1477,38 @@ export class ResidencyService {
    * conversion at the point where the value is actually created and checked for
    * uniqueness. A cast further down would brand whatever happened to be in scope.
    */
+  private async mintResidentId(
+    cfg: CountryConfig,
+    unitCode: string,
+    identity: Partial<Record<ResidentIdSourceField, string | undefined>>,
+  ): Promise<{ ok: true; id: ResidentId } | { ok: false; reason: string }> {
+    if (cfg.residentIdSource.mode !== 'external') {
+      return { ok: true, id: await this.generateUniqueResidentId(cfg, unitCode) };
+    }
+    // The id belongs to another system (ADR-0005 s.4). It is asked for, checked against the
+    // jurisdiction's own format and this register, and never replaced by one minted here.
+    const source = this.capture.residentIdSourceFor?.(cfg);
+    if (!source) return { ok: false, reason: 'RESIDENT_ID_SOURCE_UNAVAILABLE' };
+    const assigned = await source.assign({
+      countryCode: cfg.countryCode,
+      subnationalUnit: unitCode,
+      requestRef: randomBytes(16).toString('hex'),
+      person: disclosablePerson(cfg.residentIdSource.external?.send, identity),
+    });
+    if (!assigned.ok) return { ok: false, reason: 'RESIDENT_ID_SOURCE_UNAVAILABLE' };
+    const unit = cfg.subnationalUnits.find((u) => u.code === unitCode);
+    // Held to the shape as well as the check digit: with no checksum configured, the
+    // validator alone accepts any non-empty string, and this id was not minted here.
+    const format = unit?.residentId ?? cfg.residentId;
+    if (!new RegExp(residentIdPattern(format)).test(assigned.id) || !isValidResidentId(assigned.id, format)) {
+      return { ok: false, reason: 'RESIDENT_ID_SOURCE_INVALID_ID' };
+    }
+    if (await this.store.findByResidentId(asResidentId(assigned.id))) {
+      return { ok: false, reason: 'RESIDENT_ID_SOURCE_DUPLICATE_ID' };
+    }
+    return { ok: true, id: asResidentId(assigned.id) };
+  }
+
   private async generateUniqueResidentId(
     cfg: CountryConfig,
     unitCode: string,
@@ -1951,6 +2050,9 @@ export class ResidencyService {
 
     await this.revoke(cfg, residentId);
     const erased = await this.store.erase(asResidentId(residentId), erasureTombstone(), at);
+    // What the counter captured beside the record goes with it: a photograph and a ward are
+    // as identifying as the name that has just been destroyed (ADR-0005).
+    await this.capture.store?.remove(residentId);
     return { status: 'erased', record: erased ?? undefined };
   }
 

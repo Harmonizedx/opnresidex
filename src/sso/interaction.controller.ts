@@ -1,12 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-import { BadRequestException, Body, Controller, Get, Inject, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Inject,
+  NotFoundException,
+  Post,
+  Query,
+  Req,
+  Res,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type Provider from 'oidc-provider' with { 'resolution-mode': 'import' };
 import QRCode from 'qrcode';
 import { PlatformService } from '../platform/platform.service';
-import { AuthStartDto, OtpVerifyDto } from './dto/interaction.dto';
-import { loginPage, consentPage, cspHeader } from './interaction.views';
+import { AuthStartDto, EntryEnrolCompleteDto, EntryEnrolStartDto, OtpVerifyDto } from './dto/interaction.dto';
+import { loginPage, consentPage, cspHeader, EnrolEntryView, WithheldView } from './interaction.views';
+import { CountryConfig } from '../core/config/country-config';
+import { SelfEnrolmentService } from '../core/enrolment/self-enrolment';
+import { declaredIdentifierKeys } from '../core/enrolment/identifier-claims';
+import { ownerAuthenticationOf } from '../core/foundational/owner-authentication';
+import { ProviderNotConfiguredError } from '../core/foundational/types';
+import { findRelyingParty, isEntryPoint, serviceAccessFor } from '../core/sso/service-access';
+import { grantAgreesWithAccess, writeScopes } from './service-grant';
+import { observeIssuance } from '../observability/metrics';
 import { assess, AuthFactor } from '../core/sso/assurance';
 import { BiometricModality } from '../core/proofing/biometric';
 
@@ -38,14 +62,18 @@ export class InteractionController {
     const details = await this.provider.interactionDetails(req, res);
     const { prompt, params, uid } = details;
 
-    const chrome = this.chromeFor(String(params.client_id ?? ''));
+    const clientId = String(params.client_id ?? '');
+    const chrome = this.chromeFor(clientId);
     if (prompt.name === 'login') {
-      this.renderHtml(res, (nonce) => loginPage({ uid, nonce, ...chrome }));
+      const enrol = this.enrolEntryFor(clientId);
+      this.renderHtml(res, (nonce) => loginPage({ uid, nonce, ...chrome, enrol }));
       return;
     }
     if (prompt.name === 'consent') {
+      const accountId = (details as any).session?.accountId as string | undefined;
+      const withheld = await this.withheldFor(clientId, accountId);
       this.renderHtml(res, (nonce) =>
-        consentPage({ uid, nonce, scope: String(params.scope ?? ''), ...chrome }),
+        consentPage({ uid, nonce, scope: String(params.scope ?? ''), ...chrome, withheld }),
       );
       return;
     }
@@ -249,6 +277,198 @@ export class InteractionController {
     );
   }
 
+  // ---- Enrolment from a service's sign-in (ADR-0019 s.8) -------------------
+
+  /**
+   * Begin a self-enrolment from the sign-in page of a service the jurisdiction listed as an
+   * entry point.
+   *
+   * What the service sent is an ordinary authorization request. It names no person and
+   * carries no identifier, unit, binding or residence claim, and nothing on this route reads
+   * one from it: everything about the applicant is typed by the applicant, here, and goes
+   * to the same `SelfEnrolmentService.start` as `POST /enrolment/self/start`, with the same
+   * caps and the same silence about which identifiers exist. A service that is not listed
+   * gets 404, as does a jurisdiction that has not enabled the channel.
+   */
+  @Throttle({ default: { limit: entryEnrolRateLimit(), ttl: 60_000 } })
+  @Post(':uid/enrol/start')
+  @HttpCode(HttpStatus.OK)
+  async enrolStart(@Body() body: EntryEnrolStartDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const { cfg, clientId } = await this.entryPointOf(req, res);
+    let result;
+    try {
+      result = await this.platform.getSelfEnrolment().start(cfg, {
+        subnationalUnit: String(body.subnationalUnit ?? ''),
+        identifiers: body.identifiers ?? {},
+      });
+    } catch (e) {
+      throw e instanceof ProviderNotConfiguredError ? new ServiceUnavailableException(e.message) : e;
+    }
+    await this.platform.getAudit().record({
+      action: 'enrolment.self.start',
+      actor: 'applicant',
+      countryCode: cfg.countryCode,
+      outcome: result.status === 'started' ? 'success' : 'failure',
+      metadata: {
+        channel: 'self_service',
+        entryPoint: clientId,
+        status: result.status,
+        reason: result.status === 'started' ? undefined : result.reason,
+        subnationalUnit: result.status === 'invalid' ? undefined : body.subnationalUnit,
+      },
+    });
+    if (result.status === 'invalid') throw new BadRequestException(result.reason);
+    if (result.status === 'throttled') {
+      throw new HttpException(
+        { statusCode: HttpStatus.TOO_MANY_REQUESTS, message: result.reason },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    return { reference: result.reference, expiresAt: result.expiresAt };
+  }
+
+  /**
+   * Complete it. An applicant who is enrolled, or who proves they already were, is signed in
+   * to the service that sent them and returned to the redirect URI of the authorization
+   * request -- which the provider accepted only because it is one that service registered.
+   *
+   * The sign-in is recorded as a one-time code, because that is what authenticated them: the
+   * identity source's code to the owner's registered device. Where a face match was
+   * demanded and passed it is recorded beside it. Every other outcome is returned exactly as
+   * `POST /enrolment/self/complete` returns it, and signs nobody in.
+   */
+  @Throttle({ default: { limit: entryEnrolRateLimit(), ttl: 60_000 } })
+  @Post(':uid/enrol/complete')
+  @HttpCode(HttpStatus.OK)
+  async enrolComplete(@Body() body: EntryEnrolCompleteDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const { cfg, clientId } = await this.entryPointOf(req, res);
+    let completion;
+    try {
+      completion = await this.platform.getSelfEnrolment().complete(cfg, {
+        reference: String(body.reference ?? ''),
+        identifiers: body.identifiers ?? {},
+        residenceSince: body.residenceSince,
+        intentToReside: body.intentToReside,
+        // To the biometric authority and nowhere else. Not in the audit entry below.
+        faceCapture: body.faceCapture,
+      });
+    } catch (e) {
+      throw e instanceof ProviderNotConfiguredError ? new ServiceUnavailableException(e.message) : e;
+    }
+    const { outcome, internal } = completion;
+    const unit = internal.subnationalUnit;
+    observeIssuance({
+      status:
+        outcome.status === 'issued' || outcome.status === 'exists' || outcome.status === 'pending'
+          ? outcome.status
+          : 'rejected',
+      reason:
+        outcome.status === 'refused'
+          ? outcome.reason
+          : outcome.status === 'not_verified'
+            ? 'SELF_SERVICE_NOT_VERIFIED'
+            : undefined,
+      unit: unit ?? '',
+      unitIsDeclared: !!unit && cfg.subnationalUnits.some((u) => u.code === unit),
+    });
+    await this.platform.getAudit().record({
+      action: 'enrolment.self.complete',
+      actor: 'applicant',
+      target: 'residentId' in outcome ? outcome.residentId : undefined,
+      countryCode: cfg.countryCode,
+      outcome: outcome.status === 'issued' || outcome.status === 'exists' ? 'success' : 'failure',
+      metadata: {
+        channel: 'self_service',
+        entryPoint: clientId,
+        status: outcome.status,
+        subnationalUnit: unit,
+        ownerAuthenticated: internal.ownerAuthenticated,
+        bindingMethod: outcome.status === 'issued' ? internal.record?.binding.method : undefined,
+        reason: internal.detail,
+        refusalReference: outcome.status === 'refused' ? outcome.reference : undefined,
+        faceMatch: internal.faceMatch,
+      },
+    });
+
+    if (outcome.status !== 'issued' && outcome.status !== 'exists') return outcome;
+
+    const factors: AuthFactor[] = internal.faceMatch?.matched ? ['otp', 'biometric'] : ['otp'];
+    const assurance = assess(factors);
+    await this.platform.getAudit().record({
+      action: 'sso.login',
+      actor: outcome.residentId,
+      target: outcome.residentId,
+      outcome: 'success',
+      metadata: { factors, acr: assurance.acr, amr: assurance.amr, via: 'self_enrolment', entryPoint: clientId },
+    });
+    const returnTo = await this.provider.interactionResult(
+      req,
+      res,
+      { login: { accountId: outcome.residentId, acr: assurance.acr, amr: assurance.amr } },
+      { mergeWithLastSubmission: false },
+    );
+    // The credential is not returned here: this page is a service's sign-in, and the
+    // resident collects their credential into a wallet through the issuance routes.
+    return { status: 'signed_in', enrolment: outcome.status, returnTo };
+  }
+
+  /** The jurisdiction and service of this interaction, or 404 when it is not an entry point. */
+  private async entryPointOf(req: Request, res: Response): Promise<{ cfg: CountryConfig; clientId: string }> {
+    let clientId = '';
+    try {
+      const details = await this.provider.interactionDetails(req, res);
+      if (details.prompt.name === 'login') clientId = String(details.params.client_id ?? '');
+    } catch {
+      /* no interaction: answered below, the same as a service that is not listed */
+    }
+    const found = clientId ? findRelyingParty(this.platform.listConfigs(), clientId) : undefined;
+    if (!found || !isEntryPoint(found.cfg, clientId) || !SelfEnrolmentService.enabledFor(found.cfg)) {
+      throw new NotFoundException();
+    }
+    return { cfg: found.cfg, clientId };
+  }
+
+  /**
+   * What the sign-in page needs to offer enrolment, for a service listed as an entry point.
+   * Undefined for every other service, and then the page has no trace of it.
+   */
+  private enrolEntryFor(clientId: string): EnrolEntryView | undefined {
+    const found = clientId ? findRelyingParty(this.platform.listConfigs(), clientId) : undefined;
+    if (!found || !isEntryPoint(found.cfg, clientId)) return undefined;
+    const { cfg } = found;
+    const auth = ownerAuthenticationOf(cfg.foundational.provider, {
+      authenticatesApplicant: cfg.foundational.authenticatesApplicant,
+    });
+    if (!auth || auth.challenge !== 'otp') return undefined;
+    const keys = declaredIdentifierKeys(cfg, auth.proofInput);
+    return {
+      units: cfg.subnationalUnits.map((u) => ({ code: u.code, name: u.name })),
+      inputs: cfg.foundational.inputs
+        .filter((i) => keys.includes(i.key))
+        .map((i) => ({ key: i.key, label: i.label, pattern: i.pattern })),
+      proofInput: auth.proofInput,
+      faceMatch: cfg.enrolment.selfService.faceMatch === 'required',
+    };
+  }
+
+  /**
+   * What to tell a resident whose residence level is below what this service requires:
+   * what is withheld, why, and where the level is raised. Undefined when nothing is withheld.
+   */
+  private async withheldFor(clientId: string, accountId: string | undefined): Promise<WithheldView | undefined> {
+    const found = clientId ? findRelyingParty(this.platform.listConfigs(), clientId) : undefined;
+    if (!found?.rp.minimumResidenceLevel || !accountId) return undefined;
+    const resident = await this.platform.getStore().findByResidentId(accountId);
+    const access = serviceAccessFor(found.rp, resident);
+    if (access.meetsMinimum) return undefined;
+    return {
+      sector: found.rp.sector,
+      minimum: found.rp.minimumResidenceLevel,
+      level: access.level,
+      desk: found.cfg.enrolment.deskPath,
+    };
+  }
+
   private uidFromReq(req: Request): string {
     return String((req.params as { uid?: string }).uid ?? '');
   }
@@ -272,15 +492,30 @@ export class InteractionController {
     const priorConsent = resident
       ? await this.platform.getConsent().findActive(resident.residentId, clientId)
       : null;
-    const reusedGrant = priorConsent?.grantId
+    const priorGrant = priorConsent?.grantId
       ? await this.provider.Grant.find(priorConsent.grantId)
       : undefined;
+    // What this service requires of a resident, against what the register holds for this
+    // one (ADR-0019 s.8). Below the minimum the sign-in goes ahead and the service's sector
+    // scope is withheld; the consent page has already said so.
+    const rp = findRelyingParty(this.platform.listConfigs(), clientId)?.rp;
+    const access = serviceAccessFor(rp, resident);
+    // A grant written when the answer was different is not built on: it would either carry
+    // the sector scope past a bar the resident no longer clears, or keep it from one who now
+    // does. It is destroyed, with its tokens, and a grant that agrees with today is written.
+    let reusedGrant = priorGrant;
+    if (priorGrant && rp && !grantAgreesWithAccess(priorGrant, rp, access)) {
+      await priorGrant.destroy();
+      reusedGrant = undefined;
+    }
     const grant = reusedGrant ?? new this.provider.Grant({ accountId, clientId });
-    grant.addOIDCScope(requested);
+    const written = writeScopes(grant, requested, rp, access);
     const grantId = await grant.save();
 
     if (resident) {
-      const requestedScopes = requested.split(' ').filter(Boolean);
+      // The consent record states what was released, which is not what was asked for when a
+      // scope was withheld.
+      const requestedScopes = written.granted;
       const scopes = requestedScopes.filter((s) => s !== 'openid');
       // The consent screen IS the evidence of agreement (ORCS §9), and the interaction uid is
       // where it is retained: it identifies the session the resident approved in, so a
@@ -295,6 +530,9 @@ export class InteractionController {
       const dataCategories = [
         ...(requestedScopes.includes('openid') ? ['subject_identifier'] : []),
         ...scopes,
+        // A service that declared a minimum is told the resident's residence level and
+        // method at sign-in. That is a release of personal data, so it is on the record.
+        ...(rp?.minimumResidenceLevel ? ['residence_level'] : []),
       ];
       const outcome = await this.platform.getConsent().grant({
         residentId: resident.residentId,
@@ -316,7 +554,7 @@ export class InteractionController {
         target: clientId,
         outcome: outcome.ok ? 'success' : 'failure',
         metadata: outcome.ok
-          ? { scopes, consentId: outcome.record.id, via: 'sso' }
+          ? { scopes, consentId: outcome.record.id, via: 'sso', ...(written.withheld.length ? { withheld: written.withheld, minimumResidenceLevel: access.minimum, residenceLevel: access.level } : {}) }
           : { scopes, via: 'sso', reason: outcome.reason },
       });
       // A refused grant must not finish the interaction as though consent were recorded.
@@ -427,4 +665,10 @@ export class InteractionController {
       clientName,
     };
   }
+}
+
+/** Per client address, per route, per minute: the self-enrolment budget, for the same routes. */
+function entryEnrolRateLimit(): number {
+  const raw = Number(process.env.SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE ?? 10);
+  return Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : 10;
 }

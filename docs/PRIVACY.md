@@ -22,6 +22,7 @@ DPG Standard in 2024.
 | Phone number | Only when `contactDirectory.mode` is `encrypted`: AES-256-GCM ciphertext under a key held outside the database, plus a one-way hash for matching. Under `external` or `none`, only the hash. |
 | Residence address | Only where the jurisdiction anchors residency on an address ([ADR-0011](adr/0011-residency-anchor-is-a-jurisdiction-choice.md)). Otherwise the administrative unit alone. |
 | Residence mode and attester type | Where a jurisdiction admits registration without a fixed address: which mode was used and what kind of attester vouched. |
+| Enrolment capture | Only where the jurisdiction declares it ([ADR-0005](adr/0005-enrolment-capture-layer.md)): the local fields listed under `enrolment.attributes`, and an identity-document photograph where `enrolment.portrait.mode` is `stored`, with the legal basis it is kept under. Held in a table of its own; never in the credential, a sign-in claim or the statistics export. Removed when the resident's record is erased. |
 | Refusal records | For an application that was refused: the reference handed to the applicant, the reason, the operators who took and decided it, and any review outcome. Carries the tokenized `subjectRef` only where an identity was established, and no name. A referral, for an applicant with no foundational identifier, also holds the residence evidence they brought: against the reference alone, with no identifier, for `residency.referral.retainEvidenceDays` (default 180), removed when used or when the period ends ([ADR-0016](adr/0016-applicants-without-a-foundational-identifier.md)). |
 | Identity links | Which identifiers belong to the person: the identifier type and a reference to it (the foundational identifier is tokenized, never the number), evidence references, and who linked, disputed or unlinked it. |
 | Consent records | Relying party, purpose, scopes, data categories, legal basis and the evidence of agreement. |
@@ -35,6 +36,12 @@ DPG Standard in 2024.
 **Never held:** the raw national identification number. It reaches the foundational adapter,
 is tokenized, and does not survive the call. It is never stored, never logged, never returned
 in a response, and never placed in a credential or an SSO claim.
+
+**Never held either:** a face capture. Where a jurisdiction requires a face match at
+self-enrolment, the capture is sent to that jurisdiction's biometric authority with the
+identifier the applicant typed, and is not stored, logged or audited here. What is kept is
+that authority's name, beside the binding. The authority is a recipient, and the generated
+record of processing lists it.
 
 ## 2. Data minimisation
 

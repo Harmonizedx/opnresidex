@@ -406,6 +406,34 @@ biometric:
     `body: ${(protoPass.body || '').slice(0, 140)}`,
   );
 
+  // --- Every store the container builds is given its database handle --------
+  //
+  // A provider class without `@Injectable()` compiles, typechecks, and is constructed by the
+  // container with NO arguments: its `prisma` is undefined and its first query throws. Two
+  // stores shipped that way, and nothing noticed, because every test that covered them built
+  // the store by hand. So this asks the container, for every provider it was given, and then
+  // drives one route through each of the two that were broken.
+  const { PlatformModule } = require('../dist/platform/platform.module');
+  const providers = Reflect.getMetadata('providers', PlatformModule) || [];
+  const uninjectable = providers
+    .filter((p) => typeof p === 'function' && p.length > 0 && !Reflect.getMetadata('design:paramtypes', p))
+    .map((p) => p.name);
+  check('every provider with dependencies declares them to the container', providers.length > 10 && uninjectable.length === 0, uninjectable.join(', '));
+
+  const operatorHeaders = { 'x-admin-key': process.env.ADMIN_API_KEY };
+  const offer = await req('POST', `${base}/openid4vci/offer`, jar, {
+    headers: operatorHeaders,
+    body: JSON.stringify({ residentId: RESIDENT_ID }),
+  });
+  check('a credential offer can be created (the wallet store reaches the database)', offer.status === 201 && /offerId/.test(offer.body || ''), `status ${offer.status} ${(offer.body || '').slice(0, 140)}`);
+  const delivery = await req('POST', `${base}/residency/${RESIDENT_ID}/credential/deliveries`, jar, {
+    headers: operatorHeaders,
+    body: JSON.stringify({ channel: 'paper', status: 'pending' }),
+  });
+  check('a delivery event can be recorded (the delivery store reaches the database)', delivery.status === 201, `status ${delivery.status} ${(delivery.body || '').slice(0, 140)}`);
+  const statistics = await req('GET', `${base}/admin/statistics`, jar, { headers: operatorHeaders });
+  check('the statistics report includes delivery counts', statistics.status === 200 && /"deliveries"/.test(statistics.body || '') && /"paper"/.test(statistics.body || ''), `status ${statistics.status} ${(statistics.body || '').slice(0, 140)}`);
+
   // --- Drive Authorization Code + PKCE through the REAL controller ----------
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash('sha256').update(verifier).digest());

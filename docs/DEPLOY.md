@@ -249,6 +249,13 @@ Revisit when a second service exists.
   applicants learn the outcome from the officer or the status route. Applications nobody
   acts on are marked expired every `APPLICATION_EXPIRY_INTERVAL_SECONDS` (default 3600; 0
   disables it for deployments that sweep from cron).
+- Where a jurisdiction accepts a photograph (`enrolment.portrait.mode` other than `none`),
+  `POST /residency/issue` and `PUT /residency/{residentId}/capture` accept a request body
+  sized for the largest `portrait.maxBytes` any loaded configuration declares. Every other
+  route, and those two on a deployment where no jurisdiction accepts one, keep the default
+  100 kB limit. A reverse proxy in front must allow the same size on those two routes.
+  `idDocument.logo` is read once at start-up from beside the configuration; a missing file,
+  or a resident id source that cannot be built, stops the deployment starting.
 - An applicant with no foundational identifier is referred (`POST /residency/referrals`), and
   the residence evidence they brought is kept for `residency.referral.retainEvidenceDays`
   (default 180; `0` keeps none). Set `residency.referral.enrolmentPath` to where the
@@ -264,6 +271,19 @@ Revisit when a second service exists.
   `SELF_ENROLMENT_PURGE_INTERVAL_SECONDS` (default 600; 0 disables it for deployments that
   sweep from cron). The app refuses to start with the channel enabled over an identity
   source that only performs a lookup.
+- If a jurisdiction requires a face match at self-enrolment
+  (`enrolment.selfService.faceMatch: required`), its `biometric` block must name an authority
+  that can be asked about a foundational identifier (`request.identity`) and that states
+  whether it checked liveness (`request.livenessFlag`), and `enrolment.deskPath` must say
+  where an officer will see an applicant the match fails. The app refuses to start
+  otherwise, and the development matcher refuses to run in production. The capture is sent
+  to that authority and nowhere else; `faceCapture` is redacted from logs. The JSON body
+  limit is 100 kB, so a capture is at most 90,000 characters: the shipped sign-in page
+  reduces the image before sending it, and any other client must too.
+- A relying party listed under `enrolment.selfService.entryPoints` gets two more
+  unauthenticated routes on its sign-in page, limited per client address by the same
+  `SELF_ENROLMENT_RATE_LIMIT_PER_MINUTE`. Put the same limit on `/interaction/*/enrol/*` at
+  the edge.
 - A `<CLIENT_ID>_CLIENT_SECRET` for every relying party in your country configs, and
   `USSD_GATEWAY_SECRET` if you expose the USSD webhook. The app refuses to start
   without the RP secrets and the cookie key, so a missing one fails the deploy rather

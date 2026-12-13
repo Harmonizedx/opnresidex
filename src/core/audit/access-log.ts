@@ -37,6 +37,9 @@ export const DISCLOSURE_ACTIONS: readonly AuditAction[] = [
   'oid4vp.presentation.verify',
   'oid4vci.credential.issue',
   'resident.access.read',
+  // What the counter holds beside the record is the resident's too (ADR-0005).
+  'enrolment.capture.read',
+  'residency.id-document.render',
 ];
 
 export type AccessActorKind = 'operator' | 'verifier' | 'relying_party' | 'wallet' | 'resident' | 'system';

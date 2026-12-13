@@ -291,6 +291,17 @@ oidc:
 #     attemptsPerIdentifierPerDay: 3   # starts per identifier, whatever came of them
 #     challengeTtlSeconds: 600         # how long a started enrolment may be completed
 #     maxPendingChallenges: 10000      # ceiling on enrolments waiting to be completed
+#     faceMatch: none                  # none | required. `required` adds a live face match by
+#                                      # the `biometric` authority on top of the source's
+#                                      # code; needs biometric.request.identity and
+#                                      # .livenessFlag, and enrolment.deskPath below.
+#     entryPoints: []                  # clientIds under oidc.relyingParties whose sign-in
+#                                      # page may also enrol an unenrolled person
+#   deskPath: 'Enrolment office, Main Street, weekdays 8 to 4'   # where an officer sees someone
+#
+# A service may be given a bar: add `minimumResidenceLevel: RAL2` to a relying party under
+# oidc.relyingParties. A resident below it still signs in; that service's sector scope is
+# withheld and the consent page says why.
 #
 # upstreamOidc:
 #   issuer: https://esignet.example.gov

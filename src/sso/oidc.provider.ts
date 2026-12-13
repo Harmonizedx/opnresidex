@@ -2,6 +2,8 @@
 import type { Configuration, ClientMetadata } from 'oidc-provider' with { 'resolution-mode': 'import' };
 import { PlatformService } from '../platform/platform.service';
 import { RelyingPartyConfig } from '../core/config/country-config';
+import { residenceClaimsFor, serviceAccessFor } from '../core/sso/service-access';
+import { grantAgreesWithAccess } from './service-grant';
 import { pairwiseSubject } from '../core/sso/pairwise';
 import { createOidcAdapterFactory } from '../core/sso/oidc-store';
 
@@ -147,7 +149,14 @@ export async function buildOidcConfiguration(
       // on the session by the interaction (see InteractionController.finishLogin), so they
       // are attached to `openid` -- always granted -- rather than gated behind an
       // acr_values request the RP might not make.
-      openid: ['sub', 'acr', 'amr', 'auth_time'],
+      //
+      // residence_level and residence_method sit here for the same reason, and are a
+      // different kind of claim: `findAccount` supplies them only to a relying party the
+      // jurisdiction gave a `minimumResidenceLevel`, so for every other client they are
+      // absent whatever was granted (ADR-0019 s.8). They are not behind the sector scope,
+      // because the sector scope is exactly what is withheld from a resident below the
+      // minimum, and that is the resident whose level the service most needs to be told.
+      openid: ['sub', 'acr', 'amr', 'auth_time', 'residence_level', 'residence_method'],
       profile: ['name', 'given_name', 'family_name', 'birthdate', 'gender'],
       residency: [
         'resident_id',
@@ -210,9 +219,40 @@ export async function buildOidcConfiguration(
             subnational_unit: record.subnationalUnit,
             assurance_level: record.assuranceLevel,
             provisional: record.provisional,
+            // Only for a service that declared what it requires; see service-access.ts.
+            ...residenceClaimsFor(rps.find((rp) => rp.clientId === clientId), record),
           };
         },
       };
+    },
+
+    /**
+     * The grant a sign-in may proceed on, checked against what the service requires NOW
+     * (ADR-0019 s.8).
+     *
+     * A grant records what was allowed when the resident consented. Two things can make that
+     * stale without the resident doing anything: the jurisdiction declares or raises a
+     * minimum, or the resident's residence level changes. So a grant that carries the sector
+     * scope for a resident now below the minimum is not returned, and neither is one that
+     * withholds it from a resident who now reaches it. With no grant the provider asks for
+     * consent again, and the consent step writes one that is right.
+     *
+     * This governs sign-ins. A refresh token issued under the old grant keeps its scope
+     * until it expires or the consent is withdrawn.
+     */
+    async loadExistingGrant(ctx) {
+      const clientId = ctx.oidc.client!.clientId;
+      const grantId =
+        (ctx.oidc.result?.consent?.grantId as string | undefined) ||
+        ctx.oidc.session!.grantIdFor(clientId);
+      if (!grantId) return undefined;
+      const grant = await ctx.oidc.provider.Grant.find(grantId);
+      if (!grant) return undefined;
+      const rp = rps.find((r) => r.clientId === clientId);
+      if (!rp) return grant;
+      const accountId = ctx.oidc.session!.accountId;
+      const record = accountId ? await platform.getStore().findByResidentId(accountId) : null;
+      return grantAgreesWithAccess(grant, rp, serviceAccessFor(rp, record)) ? grant : undefined;
     },
 
     interactions: {

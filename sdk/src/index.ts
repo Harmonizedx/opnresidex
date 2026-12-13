@@ -519,6 +519,32 @@ export class OpenResidencyClient {
   accessLog(body: RequestBody<Operation<'post', '/me/access-log'>>) {
     return this.request('post', '/me/access-log', { body });
   }
+  // ---- enrolment capture (local fields, portrait, printed document) ----
+  /** Operator action. What the enrolment counter holds for a resident beside the record. */
+  capture(residentId: string) {
+    return this.request('get', '/residency/{residentId}/capture', { path: { residentId }, auth: 'operator' });
+  }
+  /** Operator action. Correct or add to a resident's capture; attributes are merged. */
+  updateCapture(residentId: string, body: RequestBody<Operation<'put', '/residency/{residentId}/capture'>>) {
+    return this.request('put', '/residency/{residentId}/capture', { path: { residentId }, body, auth: 'operator' });
+  }
+  /** Operator action. Remove a resident's stored portrait and keep the rest. */
+  removePortrait(residentId: string) {
+    return this.request('delete', '/residency/{residentId}/capture/portrait', { path: { residentId }, auth: 'operator' });
+  }
+  /**
+   * Operator action. The printed ID document, as an SVG string. Its QR is the credential
+   * passed here, which the server verifies and checks is this resident's.
+   */
+  idDocument(residentId: string, credential: string) {
+    return this.request('post', '/residency/{residentId}/id-document', {
+      path: { residentId },
+      body: { credential },
+      auth: 'operator',
+      accept: 'image/svg+xml',
+    });
+  }
+
   /**
    * Operator action: needs the `registrar` role. Refer an applicant who has no foundational
    * identifier. Returns the reference to hand them; pass it as `referralReference` to

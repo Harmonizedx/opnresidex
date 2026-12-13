@@ -4,11 +4,14 @@ import { CountryConfig } from '../config/country-config';
 import { ProviderNotConfiguredError } from '../foundational/types';
 import { OwnerAuthentication, ownerAuthenticationOf } from '../foundational/owner-authentication';
 import { ResidenceAddress } from '../proofing/address';
+import { BindingAttestation, OwnerStepUpOutcome } from '../proofing/binding';
+import { BiometricMatcher, isLiveMatch } from '../proofing/biometric';
 import { AddressCheckInput } from '../proofing/address-authority';
 import type { AddressCheckRecord } from '../residency/residency-service';
 import {
   IssueResidencyResult,
   ResidencyService,
+  SELF_SERVICE_FACE_MATCH_UNAVAILABLE,
   validateSubnationalUnit,
 } from '../residency/residency-service';
 import { ResidentRecord } from '../residency/ports';
@@ -76,6 +79,14 @@ export interface SelfEnrolmentCompleteRequest {
    * the jurisdiction listed for this channel (ADR-0022 s.6).
    */
   addressVerification?: AddressCheckInput;
+  /**
+   * A live capture of the applicant's face, where the jurisdiction requires a match
+   * (ADR-0019 s.3). A sample, like the location capture above: handed to the biometric
+   * authority and discarded. It is never stored, logged or audited, and nothing here reads
+   * what the capturing device says about a match or about liveness -- there is no field for
+   * either. Ignored where the jurisdiction does not require a match.
+   */
+  faceCapture?: string;
 }
 
 export type SelfEnrolmentChallenge =
@@ -108,6 +119,11 @@ export type SelfEnrolmentOutcome =
       appealPath?: string;
       /** Where a person reviews what the software decided (NDPA s.37, GDPR Art.22). */
       humanReview?: { path: string; withinDays?: number };
+      /**
+       * Where an enrolment officer will see the applicant. Set when the refusal is one a
+       * desk can resolve and this channel cannot: a face match that was not passed.
+       */
+      desk?: string;
     }
   /**
    * Nothing was decided: an address authority that was asked has not finished (ADR-0025).
@@ -131,6 +147,11 @@ export interface SelfEnrolmentCompletion {
     record?: ResidentRecord;
     /** The address authorities asked while deciding, for the audit entry. */
     addressChecks?: AddressCheckRecord[];
+    /**
+     * The face match, where one was demanded and the source had authenticated the owner:
+     * the verdict, the authority and its reason. Never the capture.
+     */
+    faceMatch?: { matched: boolean; source?: string; livenessChecked?: boolean; reason?: string };
   };
 }
 
@@ -231,7 +252,62 @@ export class SelfEnrolmentService {
     /** The deployment pepper. Keys the identifier hash so the store cannot be reversed. */
     private pepper: string,
     private now: () => Date = () => new Date(),
+    /**
+     * The biometric authority for a jurisdiction, or null when it has none. Optional for
+     * the additive reason everything else here is: without it no jurisdiction can require a
+     * face match, and one that does is refused rather than waved through.
+     */
+    private matcherFor: (cfg: CountryConfig) => BiometricMatcher | null = () => null,
   ) {}
+
+  /**
+   * The face match a jurisdiction demands, as the step-up `issue()` runs once the source
+   * has authenticated the owner (ADR-0019 s.3).
+   *
+   * The authority is asked about the identifier the applicant typed, and only the declared,
+   * non-secret inputs: the one-time code is proof for the source and is not shown to a
+   * matcher. The verdict is the authority's. A match it does not say it checked for liveness
+   * is a non-match, and so is a missing capture, a matcher that cannot be asked about an
+   * identity, and any failure to reach it -- each with a reason for the audit trail.
+   */
+  private faceMatchStepUp(
+    cfg: CountryConfig,
+    identifiers: Record<string, string>,
+    keys: string[],
+    faceCapture: string | undefined,
+  ): () => Promise<OwnerStepUpOutcome> {
+    return async () => {
+      const matcher = this.matcherFor(cfg);
+      if (!matcher?.matchIdentity) return { ok: false, reason: 'NO_AUTHORITY' };
+      if (typeof faceCapture !== 'string' || faceCapture.length === 0) {
+        return { ok: false, reason: 'NO_CAPTURE' };
+      }
+      const asked: Record<string, string> = {};
+      for (const key of keys) asked[key] = identifiers[key];
+      let verdict;
+      try {
+        verdict = await matcher.matchIdentity({
+          countryCode: cfg.countryCode,
+          identifiers: asked,
+          modality: 'face',
+          sample: faceCapture,
+        });
+      } catch {
+        // The port's contract is to fail closed. One that throws anyway is still a non-match.
+        return { ok: false, reason: 'AUTHORITY_ERROR' };
+      }
+      if (!verdict.matched) return { ok: false, reason: verdict.reason ?? 'NO_MATCH', source: verdict.source };
+      if (!isLiveMatch(verdict)) return { ok: false, reason: 'LIVENESS_NOT_ATTESTED', source: verdict.source };
+      const attestation: BindingAttestation = {
+        method: 'face_match',
+        source: verdict.source,
+        livenessChecked: true,
+        ...(verdict.score != null ? { score: verdict.score } : {}),
+        verifiedAt: this.now().toISOString(),
+      };
+      return { ok: true, attestation };
+    };
+  }
 
   /** Whether this jurisdiction has switched the channel on. */
   static enabledFor(cfg: CountryConfig): boolean {
@@ -403,6 +479,9 @@ export class SelfEnrolmentService {
         address: req.address,
         addressVerification: req.addressVerification,
         channel: 'self_service',
+        ...(cfg.enrolment.selfService.faceMatch === 'required'
+          ? { ownerStepUp: this.faceMatchStepUp(cfg, req.identifiers, keys, req.faceCapture) }
+          : {}),
       });
     } catch (e) {
       if (e instanceof ProviderNotConfiguredError) throw e;
@@ -419,6 +498,9 @@ export class SelfEnrolmentService {
             ownerAuthenticated: true,
             record: result.record,
             ...(result.addressChecks ? { addressChecks: result.addressChecks } : {}),
+            ...(result.stepUp
+              ? { faceMatch: { matched: true, source: result.stepUp.source, livenessChecked: true } }
+              : {}),
           },
         };
       case 'exists':
@@ -445,12 +527,20 @@ export class SelfEnrolmentService {
             reference: result.reference,
             appealPath: result.appealPath,
             humanReview: cfg.residency.humanReview,
+            // A face match that was not passed is the one refusal here a desk resolves, where
+            // an officer compares the person to the record instead.
+            ...(result.reason === SELF_SERVICE_FACE_MATCH_UNAVAILABLE && cfg.enrolment.deskPath
+              ? { desk: cfg.enrolment.deskPath }
+              : {}),
           },
           internal: {
             ...base,
             detail: result.reason,
             ownerAuthenticated: true,
             ...(result.addressChecks ? { addressChecks: result.addressChecks } : {}),
+            ...(result.stepUpFailure
+              ? { faceMatch: { matched: false, source: result.stepUpFailure.source, reason: result.stepUpFailure.reason } }
+              : {}),
           },
         };
     }

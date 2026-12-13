@@ -240,6 +240,14 @@ jobs:
       - name: Self-enrolment (no applicant-supplied evidence, no oracle, start-up refusals)
         run: npm run smoke:self-enrolment
 
+      # What a jurisdiction adds on top of that channel (ADR-0019 s.3 and s.8). A face match
+      # is a step-up that cannot stand in for the source, counts only with the authority's
+      # own statement of liveness, and leaves no capture anywhere. A service's minimum
+      # withholds that service's scope and nothing else, and only such a service is told the
+      # residence level.
+      - name: Self-enrolment step-up and service bar (face match, liveness, minimum residence level)
+        run: npm run smoke:self-enrolment-step-up
+
       # Generated inputs, not chosen ones: the XML and CSV readers, resident IDs in every
       # configurable format, and the QR payload. A failure prints a seed that replays it.
       - name: Property-based tests (parsers and identifiers, generated inputs)
@@ -257,6 +265,12 @@ jobs:
       # referral completes one enrolment are the properties this holds (ADR-0016).
       - name: Referral without a foundational identifier
         run: npm run smoke:referral
+
+      # What a counter captures beside the credential must never reach it. This asserts that
+      # against issued credentials in both formats and against the statistics projection,
+      # and that a printed document's QR is the credential and verifies offline (ADR-0005).
+      - name: Enrolment capture stays beside the credential
+        run: npm run smoke:enrolment-capture
 
       # The four suites below existed and passed, but ran only under `npm test` -- no CI step
       # referenced them, so nothing gated them on a pull request. That is 136 assertions of

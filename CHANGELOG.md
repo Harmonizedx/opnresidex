@@ -14,6 +14,38 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ### Added
 
+**Enrolment capture: local fields, a portrait, a printed ID document and an outside resident
+id (ADR-0005).** Four things a jurisdiction replacing an enrolment-desk system may declare.
+Each is off by default, and a deployment that declares none is unchanged. Nothing captured
+reaches a credential, a sign-in claim or the statistics export: it is stored in a table of
+its own, `EnrolmentCapture` (additive migration `enrolment_capture`).
+
+- **Local fields.** `enrolment.attributes` declares fields such as ward, polling unit and
+  occupation, each drawing its values from the declared units, a named list under
+  `enrolment.datasets`, or free text. `POST /residency/issue` accepts `attributes`;
+  `GET` and `PUT /residency/{residentId}/capture` read and correct them. An undeclared key is
+  refused.
+- **Portrait.** `enrolment.portrait.mode` is `none` (the default), `transient` (a photograph
+  taken at the desk is matched by the biometric authority and discarded) or `stored` (kept,
+  and printable). `stored` does not load without `legalBasisRef` naming a declared legal
+  basis. `DELETE /residency/{residentId}/capture/portrait` removes one.
+- **Printed ID document.** `idDocument` sets the size, palette, logo, fields, labels, title
+  and footer; `POST /residency/{residentId}/id-document` returns it as SVG. Its QR is the
+  credential itself, so the paper verifies offline as a wallet does.
+- **Resident id from an outside system.** `residentIdSource.mode: external` asks a configured
+  system for the id (`GENERIC_HTTP`, or an adapter installed with
+  `installResidentIdSource()`), sends it only the fields about the person listed under
+  `send`, and holds the answer to the `residentId` format and to uniqueness.
+
+Erasing a resident deletes their capture. Reading a capture and printing a document are
+recorded as disclosures and appear in the resident's access log. Adds four audit actions
+(`enrolment.capture.read`, `.write`, `.portrait.remove`, `residency.id-document.render`), the
+SDK methods `capture`, `updateCapture`, `removePortrait` and `idDocument`,
+`config/examples/enrolment-capture.yaml`, and `npm run smoke:enrolment-capture`. A reverse
+proxy must allow a larger request body on the two routes that carry a photograph; see
+`docs/DEPLOY.md`. Not built: a PDF renderer, and capture from the self-service channel or an
+application.
+
 **A referral for an applicant with no foundational identifier (ADR-0016).** Such a person
 cannot be enrolled, and until now left with nothing. `POST /residency/referrals` (registrar)
 records that they came, as a refusal with reason `NO_FOUNDATIONAL_IDENTITY`, and returns a
@@ -35,6 +67,53 @@ small-cell rule. Adds four nullable columns to `ResidencyRefusal` (additive migr
 `residency.refer`, the SDK method `referApplicant`, and `npm run smoke:referral`. Acceptance
 criterion 10 passes. A credential for a person who will never hold an identifier is not
 built; ADR-0016 leaves it to a jurisdiction's declaration.
+
+**A face match at self-enrolment, as a step-up (ADR-0019).** Off by default.
+`enrolment.selfService.faceMatch: required` adds a live capture of the applicant's face,
+matched by the jurisdiction's biometric authority against the portrait on the identity
+record, on top of the identity source's own authentication. It is never a substitute: a
+right code with no capture, a capture that does not match, or a match the authority does not
+say it checked for liveness is refused with `SELF_SERVICE_FACE_MATCH_UNAVAILABLE`, a
+reference, and `desk`, where an officer will see the applicant.
+`POST /enrolment/self/complete` accepts `faceCapture` (at most 90,000 characters). The
+capture is sent to the authority and is never stored, logged or audited; the record keeps the
+authority's name beside the binding. The biometric port gains `matchIdentity`, keyed on the
+foundational identifier, and `livenessChecked` on its result; an HTTP authority declares
+`biometric.request.identity` and `biometric.request.livenessFlag`. New config:
+`enrolment.deskPath`, required with a face match. Not built for a source the applicant signs
+in at.
+
+**Services as entry points, and a bar per service (ADR-0019).** Both off by default.
+A relying party listed under `enrolment.selfService.entryPoints` may send an unenrolled
+person in: its ordinary sign-in page also offers enrolment
+(`POST /interaction/{uid}/enrol/start`, `POST /interaction/{uid}/enrol/complete`), and the
+person is returned signed in at the redirect URI of the service's own authorization request.
+The service supplies nothing about them. Built for a source that challenges with a one-time
+code and a jurisdiction that anchors residency on units.
+
+`oidc.relyingParties[].minimumResidenceLevel` states the residence level a service needs. A
+resident below it is still signed in; that service's sector scope is withheld from the tokens
+and the consent record, and the consent page says what is withheld, why, and where the level
+is raised. A relying party with a minimum, and no other, receives the `residence_level` and
+`residence_method` claims. A resident who later reaches the level is asked to consent again.
+A refresh token issued before a change keeps its scope until it expires. Adds
+`npm run smoke:self-enrolment-step-up`.
+
+### Fixed
+
+**Wallet offers, credential deliveries and the statistics report failed in 0.4.0.** Three
+things answered 500 on a running deployment: `POST /openid4vci/offer` and the rest of the
+wallet issuance flow, `POST` and `GET /residency/{residentId}/credential/deliveries`, and
+`GET /admin/statistics` (the JSON report; the CSV was unaffected). A credential set to
+`activateOn: first_delivery` could therefore not be activated, because no delivery could be
+recorded. Enrolment, verification, sign-in and revocation were not affected, and no data was
+lost or written wrongly: the requests failed before reaching the database.
+
+The two database stores behind those routes had lost the marker that tells the application
+to hand them their database connection, when other stores were added above them in the same
+file in October. 0.3.0 does not have the fault. The end-to-end suite that runs on every pull
+request now asks the application container about every store it builds and drives one route
+through each of the two, so a store built without its connection fails the build.
 
 ## 0.4.0 — 2026-12-12
 
