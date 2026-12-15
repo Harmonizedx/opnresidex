@@ -138,7 +138,7 @@
     "@types/qrcode": "^1.5.6",
     "dependency-cruiser": "^18.9.0",
     "fast-check": "^4.11.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   },
   "optionalDependencies": {
     "pkcs11js": "^2.1.7"
