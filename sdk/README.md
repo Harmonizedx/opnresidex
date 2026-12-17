@@ -30,6 +30,7 @@ on purpose: renaming them would break every service that already imports them.
 **On this page:** [Try it in five minutes](#try-it-in-five-minutes) ·
 [What you need](#what-you-are-integrating-with) ·
 [Which one are you?](#which-one-are-you) ·
+[Issuing a residency credential](#issuing-a-residency-credential) ·
 [Outcomes and errors](#outcomes-are-results-not-exceptions) ·
 [Credentials and roles](#credentials-and-roles) ·
 [Every operation](#every-operation) ·
@@ -244,7 +245,6 @@ policy needs something only a desk can give, and the application route above is 
 These are operator actions. The client needs an operator key, minted at `POST /operator/keys`
 by an operator who holds the role in question.
 
-<!-- example-given: declare const reference: string; -->
 ```ts
 import { OpenResidencyClient } from '@openresidency/sdk';
 
@@ -252,8 +252,58 @@ const jurisdiction = new OpenResidencyClient({
   baseUrl: 'https://id.katsina.gov.ng',
   operatorKey: process.env.OPERATOR_KEY, // ork_..., carries this operator's roles
 });
+```
 
-// Deciding an application. The applicant quotes their reference at the desk.
+#### Issuing a residency credential
+
+One call verifies the person against the national ID, records the residency and returns the
+signed credential. It needs the `registrar` role.
+
+The request carries the identifiers, plus the evidence the officer gathered: how the person
+was tied to that identity (`binding`) and what shows they live in the unit
+(`residenceEvidence`). What is required is the jurisdiction's own policy. The shipped Nigeria
+profile requires both, and a request carrying only identifiers is refused there
+(`APPLICANT_BINDING_REQUIRED_…`, `PROOF_OF_RESIDENCE_…`).
+
+```ts
+const issued = await jurisdiction.issueResidency({
+  countryCode: 'NG',
+  subnationalUnit: 'KT',
+  identifiers: { nin: '12345678901', dateOfBirth: '1990-01-01' },
+  binding: { method: 'attended_comparison', ref: 'desk:KT-01:officer-7' },
+  residenceEvidence: [
+    { method: 'authority_attestation', adminUnit: 'KT', attesterType: 'ward_officer' },
+  ],
+});
+
+switch (issued.status) {
+  case 'issued': // issued.residentId, issued.credentialJwt
+    break;
+  case 'exists': // already registered; issued.residentId
+    break;
+  case 'challenge': // the ID source wants a second step: send it, then call again with
+    // challengeRef: issued.challenge.challengeRef and the answer in identifiers
+    break;
+  case 'pending': // an address check may take days; issued.addressChecks says which
+    break;
+  case 'rejected': // issued.reason, issued.reference and issued.appealPath for the appeal
+    break;
+}
+```
+
+`issued.credentialJwt` is the credential, a VC-JWT. Hand it to the person as a QR code
+(`qr`), offer it to their wallet (below), or print it; `issued.residentId` is their Resident
+ID. Nothing is issued on any status but `issued`.
+
+
+#### Deciding an application
+
+Where a resident applied first (see the portal section above), the officer finds the
+application by its reference and approves or rejects it.
+
+<!-- example-given: declare const reference: string; -->
+```ts
+// The applicant quotes their reference at the desk.
 const application = await jurisdiction.findApplication('NG', reference);
 
 const decided = await jurisdiction.approveApplication(application.id, {
@@ -285,42 +335,14 @@ switch (decided.status) {
 }
 ```
 
-Approval runs the same enrolment engine as issuing directly, with the officer's evidence and
-the officer as the decider. `rejectApplication(id, reason)` refuses one, and
+Approval issues the credential: it runs the same enrolment as the call above, with the
+officer's evidence and the officer as the decider. `rejectApplication(id, reason)` refuses one, and
 `requestApplicationEvidence` asks the applicant for more.
 
-**Issuing at the desk, with no application.** The same evidence goes on the request. What a
-jurisdiction requires is its own policy: the shipped Nigeria profile requires both an
-applicant binding and proof of residence, and a request carrying only identifiers is refused
-there (`APPLICANT_BINDING_REQUIRED_…`, `PROOF_OF_RESIDENCE_…`).
 
-```ts
-const issued = await jurisdiction.issueResidency({
-  countryCode: 'NG',
-  subnationalUnit: 'KT',
-  identifiers: { nin: '12345678901', dateOfBirth: '1990-01-01' },
-  binding: { method: 'attended_comparison', ref: 'desk:KT-01:officer-7' },
-  residenceEvidence: [
-    { method: 'authority_attestation', adminUnit: 'KT', attesterType: 'ward_officer' },
-  ],
-});
+#### After enrolment
 
-switch (issued.status) {
-  case 'issued': // issued.residentId, issued.credentialJwt
-    break;
-  case 'exists': // already registered; issued.residentId
-    break;
-  case 'challenge': // the ID source wants a second step: send it, then call again with
-    // challengeRef: issued.challenge.challengeRef and the answer in identifiers
-    break;
-  case 'pending': // an address check may take days; issued.addressChecks says which
-    break;
-  case 'rejected': // issued.reason, issued.reference and issued.appealPath for the appeal
-    break;
-}
-```
-
-**After enrolment.** The residency has a lifecycle (active, suspended, ended), and a sector
+The residency has a lifecycle (active, suspended, ended), and a sector
 service reads a person's record only under a recorded consent.
 
 <!-- example-given: declare const residentId: string; -->
