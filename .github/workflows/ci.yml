@@ -85,6 +85,11 @@ jobs:
       - name: SDK builds, packs, and its client sends what the spec says
         run: cd sdk && npm run build && npm test && npm pack --dry-run
 
+      # The SDK readme is the package's page on npm. Its examples are compiled against the
+      # client, so one cannot show a call the client lacks or omit a field the server requires.
+      - name: Documentation examples compile against the SDK
+        run: npm run lint:doc-examples
+
       - name: W3C conformance (VC Data Model 2.0, Bitstring Status List, Data Integrity)
         run: npm run test:conformance
 

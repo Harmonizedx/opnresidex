@@ -1,19 +1,43 @@
 # @openresidency/sdk
 
-Having a national ID is not the same as being able to prove where you live, and public services
-are delivered where you live.
-[OpnResidex](https://github.com/Harmonizedx/opnresidex) is open-source trust
-infrastructure a state, province or county runs so that its residents can: it verifies a
-person against the national ID, gives them a W3C Verifiable Credential that proves their
-relationship with the jurisdiction, and lets every service (health, education, tax, social
-protection) rely on that proof, online, offline, or over USSD. Each jurisdiction runs its own
-instance and holds only its own relationships; a credential from one is recognised by any
-other that trusts it. The national ID number never leaves the jurisdiction's server; what a
-service receives is the credential and a tokenized reference.
+The typed client for an [OpnResidex](https://github.com/Harmonizedx/opnresidex) instance: the
+residency register a state, province or county runs. It is dependency-free, uses the global
+`fetch` (Node 18+ or any browser), and its types are generated from the server's OpenAPI
+description, so what it lets you call is what the server serves.
 
-This package is the typed client for one such instance. It is dependency-free, uses the
-global `fetch` (Node 18+ or any browser), and every operation the server exposes is
-reachable with its request and response types.
+```bash
+npm install @openresidency/sdk
+```
+
+Checking a credential somebody has presented needs no key:
+
+<!-- example-given: declare const presentedJwt: string; -->
+```ts
+import { OpenResidencyClient } from '@openresidency/sdk';
+
+const jurisdiction = new OpenResidencyClient({ baseUrl: 'https://id.katsina.gov.ng' });
+
+const check = await jurisdiction.verifyCredential(presentedJwt);
+console.log(check.valid ? 'A resident here' : `Not accepted: ${check.reason}`);
+```
+
+`id.katsina.gov.ng` in these examples is a placeholder, not a live deployment.
+
+**On the name.** The project was OpenResidency until November 2026 and is now OpnResidex. The
+package name and the `OpenResidencyClient` and `OpenResidencyError` classes keep the old name
+on purpose: renaming them would break every service that already imports them.
+
+## What OpnResidex is
+
+Having a national ID is not the same as being able to prove where you live, and public services
+are delivered where you live. OpnResidex is open-source trust infrastructure a jurisdiction
+runs so that its residents can: it verifies a person against the national ID, gives them a W3C
+Verifiable Credential that proves their relationship with the jurisdiction, and lets every
+service (health, education, tax, social protection) rely on that proof, online, offline, or
+over USSD. Each jurisdiction runs its own instance and holds only its own relationships; a
+credential from one is recognised by any other that trusts it. The national ID number never
+leaves the jurisdiction's server; what a service receives is the credential and a tokenized
+reference.
 
 - API reference: [`docs/API.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/API.md)
   and the OpenAPI 3.1 description every instance serves at `/openapi.yaml` and `/docs`.
@@ -22,10 +46,6 @@ reachable with its request and response types.
 - Design decisions behind each surface are recorded as ADRs in
   [`docs/adr/`](https://github.com/Harmonizedx/opnresidex/tree/main/docs/adr); the table
   below links the relevant one per area.
-
-```bash
-npm install @openresidency/sdk
-```
 
 The package version is the server release: `@openresidency/sdk@x.y.z` is the client for
 `vx.y.z`. Pin the version of the instance you integrate against. A newer client against an
@@ -38,14 +58,15 @@ source of identity truth, an issuer signing key, and an operator credential. Non
 has to be a national system to start:
 
 - **No national ID API?** The `DATASET_FILE` source verifies against the extract the identity
-  authority hands over, as CSV, JSON or YAML. A file match proves a record exists, not that
-  the applicant owns it, so the operator binds the person at the desk and the credential
-  says `basic`.
+  authority hands over, as CSV, JSON or YAML. A file match proves a record exists, not that the
+  applicant owns it, so the operator binds the person at the desk and the credential says
+  `basic`.
 - **No HSM or KMS?** `npm run keys:issuer` in the repository generates the signing key for the
   `env` backend, held in an environment variable. The application warns at every start that
   the key is resident in the process, which is the reminder to move it later.
-- **No operator directory?** The shared admin key from `.env` issues, and audits to one
-  anonymous actor. Per-operator keys come from `POST /operator/keys` when you are ready.
+- **No operator directory?** Outside production the shared admin key from `.env` issues, and
+  audits to one anonymous actor. Per-operator keys come from `POST /operator/keys` when you
+  are ready, and production refuses to start until the operator sign-in mode is stated.
 
 Every step, run as written against a real database:
 [docs/FIRST-RESIDENCY.md](https://github.com/Harmonizedx/opnresidex/blob/main/docs/FIRST-RESIDENCY.md).
@@ -57,22 +78,37 @@ Operating it beyond a pilot: [docs/DEPLOY.md](https://github.com/Harmonizedx/opn
 
 A clinic, a school, a bank, a subsidy desk. The person presents their credential (a QR code,
 a wallet, a pasted token) and you ask the jurisdiction's instance whether it holds. No
-credential of your own is needed. `id.katsina.gov.ng` in the examples below is a placeholder,
-not a live deployment.
+credential of your own is needed.
 
+<!-- example-given: declare const presentedJwt: string; -->
 ```ts
 import { OpenResidencyClient } from '@openresidency/sdk';
 
 const jurisdiction = new OpenResidencyClient({ baseUrl: 'https://id.katsina.gov.ng' });
 
 const check = await jurisdiction.verifyCredential(presentedJwt);
-if (check.valid) {
-  // check.subject carries the residency claims: jurisdiction, unit, assurance level.
-} else {
+if (!check.valid) {
   // check.reason says why: revoked, an issuer this instance does not trust, a bad or
   // expired signature, or a malformed token.
+  throw new Error(`Credential not accepted: ${check.reason}`);
+}
+
+// A valid credential is not yet a decision. It says how the person was established, and
+// your service decides what it will accept for what it is about to do.
+const subject = check.subject ?? {};
+const strongEnough =
+  subject.foundationalAssurance === 'verified' || subject.foundationalAssurance === 'high';
+const provisional = subject.provisional === true;
+
+if (!strongEnough || provisional) {
+  // Serve what a lower assurance allows, or send the person to the registrar.
 }
 ```
+
+`check.subject` carries the residency claims: `residentId`, `subnationalUnit`,
+`foundationalAssurance` (how strongly the identity was verified), `applicantBinding` (how the
+person was tied to that identity), `proofOfResidence` and `provisional`. Decide on those, not
+on `valid` alone: a credential issued offline and not yet reconciled is valid and provisional.
 
 A credential issued by another jurisdiction verifies here too, if that jurisdiction is on this
 instance's trust list. You do not need to know where a credential came from before checking it.
@@ -81,44 +117,180 @@ For verifiers without connectivity, `didDocument()` and `statusList(file)` fetch
 keys and revocation lists an offline verifier caches while it has a connection, and
 `qr(...)` renders a credential for paper carriage.
 
-### A registrar, or a console for one
+Looking a person up by their Resident ID (`residencyStatus`, `residentAssurance`) is not open
+to a verifier: it needs an operator credential, because a hit against a miss would tell any
+caller whether someone is registered and where. Verify the credential the person presents.
 
-You verify a person against the national ID and issue, suspend, reinstate or revoke their
-residency. These are operator actions: the client needs an operator key, minted at
-`POST /operator/keys` by an operator who holds the role in question.
+### A portal where residents apply or enrol
+
+A state's citizen portal, a mobile app, a kiosk. These calls carry no credential at all. Both
+are off unless the jurisdiction enables them, and answer `404` where it has not.
+
+**An application an officer decides** ([ADR-0021](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0021-a-resident-applies-an-officer-decides.md)).
+The resident says who they are and where they live, and gets a reference. Nothing is asked of
+the identity source yet, and nothing is issued: an officer does that.
 
 ```ts
+const submitted = await jurisdiction.submitApplication({
+  countryCode: 'NG',
+  subnationalUnit: 'KT',
+  identifiers: { nin: '12345678901', dateOfBirth: '1990-01-01' },
+  residenceSince: '2021-03-01',
+  phone: '+2348012345678',
+});
+
+// Give the reference to the applicant. It is the only handle they have.
+const { reference } = submitted;
+
+// Later, with only the reference:
+const { status } = await jurisdiction.applicationStatus('NG', reference);
+// SUBMITTED, UNDER_REVIEW, EVIDENCE_PENDING, APPROVED, REJECTED, WITHDRAWN or EXPIRED
+```
+
+**Self-enrolment** ([ADR-0019](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)),
+where the identity source can authenticate the owner of the identifier itself. It is two
+steps: start, which makes the source challenge the person, and complete, which carries the
+proof back.
+
+```ts
+const started = await jurisdiction.startSelfEnrolment({
+  countryCode: 'XO',
+  subnationalUnit: 'KT',
+  identifiers: { nationalId: '12345678901' },
+});
+
+if (started.challenge.type === 'redirect') {
+  // Send the browser to started.challenge.authorizationUrl. The source brings it back.
+}
+
+const outcome = await jurisdiction.completeSelfEnrolment({
+  countryCode: 'XO',
+  reference: started.reference,
+  identifiers: { nationalId: '12345678901', otp: '482913' },
+});
+
+switch (outcome.status) {
+  case 'issued': // outcome.residentId and outcome.credential
+    break;
+  case 'exists': // already registered; outcome.residentId
+    break;
+  case 'pending': // an address check is still running; nothing to do but wait
+    break;
+  case 'refused': // outcome.reason, outcome.appealPath, and outcome.desk when a desk can help
+    break;
+  case 'not_verified': // the proof did not check out; no reason is given, by design
+    break;
+}
+```
+
+A refusal with `SELF_SERVICE_NEEDS_ATTENDED_EVIDENCE` is not a dead end: the jurisdiction's
+policy needs something only a desk can give, and the application route above is the way in.
+
+### A registrar, or a console for one
+
+These are operator actions. The client needs an operator key, minted at `POST /operator/keys`
+by an operator who holds the role in question.
+
+<!-- example-given: declare const reference: string; -->
+```ts
+import { OpenResidencyClient } from '@openresidency/sdk';
+
 const jurisdiction = new OpenResidencyClient({
   baseUrl: 'https://id.katsina.gov.ng',
   operatorKey: process.env.OPERATOR_KEY, // ork_..., carries this operator's roles
 });
 
+// Deciding an application. The applicant quotes their reference at the desk.
+const application = await jurisdiction.findApplication('NG', reference);
+
+const decided = await jurisdiction.approveApplication(application.id, {
+  identifiers: { nin: '12345678901', dateOfBirth: '1990-01-01' },
+  // What the officer did to tie this person to that identity record.
+  binding: { method: 'attended_comparison', ref: 'desk:KT-01:officer-7' },
+  // What establishes that they live in the unit.
+  residenceEvidence: [
+    {
+      method: 'authority_attestation',
+      adminUnit: 'KT',
+      attesterType: 'ward_officer',
+      ref: 'attestation:KT-01:2026-0412',
+    },
+  ],
+});
+
+switch (decided.status) {
+  case 'approved': // decided.residentId and decided.credentialJwt
+    break;
+  case 'already_enrolled': // decided.residentId
+    break;
+  case 'evidence_pending': // an address check is running; approve again when it answers
+    break;
+  case 'challenge': // the ID source wants a second step; decided.challenge.channel
+    break;
+  case 'rejected': // decided.reason, and decided.reference for the appeal
+    break;
+}
+```
+
+Approval runs the same enrolment engine as issuing directly, with the officer's evidence and
+the officer as the decider. `rejectApplication(id, reason)` refuses one, and
+`requestApplicationEvidence` asks the applicant for more.
+
+**Issuing at the desk, with no application.** The same evidence goes on the request. What a
+jurisdiction requires is its own policy: the shipped Nigeria profile requires both an
+applicant binding and proof of residence, and a request carrying only identifiers is refused
+there (`APPLICANT_BINDING_REQUIRED_…`, `PROOF_OF_RESIDENCE_…`).
+
+```ts
 const issued = await jurisdiction.issueResidency({
   countryCode: 'NG',
   subnationalUnit: 'KT',
   identifiers: { nin: '12345678901', dateOfBirth: '1990-01-01' },
+  binding: { method: 'attended_comparison', ref: 'desk:KT-01:officer-7' },
+  residenceEvidence: [
+    { method: 'authority_attestation', adminUnit: 'KT', attesterType: 'ward_officer' },
+  ],
 });
 
 switch (issued.status) {
-  case 'issued':    // issued.residentId, issued.credentialJwt
-  case 'exists':    // already registered; issued.residentId
-  case 'challenge': // the ID source wants a second step; issued.challenge.channel
-  case 'rejected':  // issued.reason, and issued.reference for the appeal
+  case 'issued': // issued.residentId, issued.credentialJwt
+    break;
+  case 'exists': // already registered; issued.residentId
+    break;
+  case 'challenge': // the ID source wants a second step: send it, then call again with
+    // challengeRef: issued.challenge.challengeRef and the answer in identifiers
+    break;
+  case 'pending': // an address check may take days; issued.addressChecks says which
+    break;
+  case 'rejected': // issued.reason, issued.reference and issued.appealPath for the appeal
+    break;
 }
+```
 
-// The residency relationship's lifecycle state, and moving it (ADR-0007)
-await jurisdiction.transitionRelationship(issued.residentId!, {
+**After enrolment.** The relationship has a lifecycle ([ADR-0007](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0007-residency-status-is-lifecycle.md)),
+and a sector reads a record only under a consent or another legal basis
+([ADR-0009](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0009-legal-basis-registry-closed-vocabulary.md)).
+
+<!-- example-given: declare const residentId: string; -->
+```ts
+// Needs the `revoker` role. A transition without a reason is refused, not recorded blank.
+await jurisdiction.transitionRelationship(residentId, {
   status: 'SUSPENDED',
   reason: 'Address under review',
 });
 
-// Consent for a sector to read the record (ADR-0009), with a signed receipt
-await jurisdiction.grantConsent({
-  residentId: issued.residentId!,
+// Needs the `support` role. A consent records what was agreed to AND how the agreement
+// was captured; one without evidence is refused.
+const { consent, receipt } = await jurisdiction.grantConsent({
+  residentId,
   relyingParty: 'health',
   purpose: 'Enrol in state health scheme',
   scopes: ['residency', 'health'],
+  dataCategories: ['residency_status', 'subnational_unit'],
+  evidenceMethod: 'operator_recorded',
+  evidenceReference: 'form:HLT-2026-00412',
 });
+// `receipt` is a signed JWT the resident keeps; `consent.id` is what revokeConsent takes.
 ```
 
 ### A wallet, or a service that talks to wallets
@@ -126,41 +298,56 @@ await jurisdiction.grantConsent({
 The instance is an OpenID for Verifiable Credential Issuance (OpenID4VCI) issuer and an
 OpenID for Verifiable Presentations (OpenID4VP) verifier. The methods are named after the
 protocol steps: `credentialIssuerMetadata`, `createCredentialOffer`, `walletToken`,
-`walletCredential`; `createPresentationRequest`, `submitPresentation`,
-`presentationResult`. The W3C VC-API issuer and verifier interfaces are `vcIssue`,
-`vcVerify` and `vpVerify`. Which dialects and proof types are accepted is in
+`walletCredential`; `createPresentationRequest`, `submitPresentation`, `presentationResult`.
+The W3C VC-API issuer and verifier interfaces are `vcIssue`, `vcVerify` and `vpVerify`.
+Which dialects and proof types are accepted is in
 [`docs/INTEROP.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEROP.md).
 
 ## Outcomes are results, not exceptions
 
-A refused application, an invalid credential or a transition the lifecycle does not permit
-comes back as a normal return value with a reason: `issueResidency` returns
-`status: 'rejected'` with a `reference` and, where the jurisdiction records one, an appeal
-path; `verifyCredential` returns `valid: false` with a `reason`. Handle these in your
-success path.
+A refused application, an invalid credential or a pending address check comes back as a
+normal return value with a `status` and a reason. `issueResidency` returns
+`status: 'rejected'` with a `reference` and, where the jurisdiction records one, an
+`appealPath`; `verifyCredential` returns `valid: false` with a `reason`. Handle these in your
+success path, and handle every `status` the type lists: the compiler will tell you when a
+release adds one.
 
 `OpenResidencyError` is thrown only for transport and authorisation failures: a non-2xx
-response, carrying `status` and the parsed `body`. A 401 means no credential was accepted, a
-403 means the operator lacks the role, a 400 means the request body was malformed or carried
-a field the server does not declare.
+response, carrying `status` and the parsed `body`.
+
+<!-- example-given: declare const residentId: string; -->
+```ts
+import { OpenResidencyError } from '@openresidency/sdk';
+
+try {
+  await jurisdiction.transitionRelationship(residentId, { status: 'ENDED', reason: 'Moved away' });
+} catch (e) {
+  if (!(e instanceof OpenResidencyError)) throw e;
+  // 401: no credential was accepted.  403: the operator lacks the role.
+  // 400: the body was malformed, or the lifecycle does not permit this move.
+  // 404: no such resident, or the feature is not enabled on this instance.
+  console.error(e.status, e.body);
+}
+```
 
 ## Credentials and roles
 
-| Calls | Role needed | `auth` |
-| --- | --- | --- |
-| Verify a credential, read a relationship, credential or assurance, discovery documents, status lists | none | `'none'` or the default |
-| Identity verification, issuance, reconcile, refusal review, credential offers, VC-API, linking and disputing identifiers | `registrar` | operator key |
-| Revoke, relationship and credential transitions, unlinking and relinking identifiers | `revoker` | operator key |
-| Consents, legal bases, resident listing, statistics, presentation requests | `support` | operator key |
-| Erasure, retention and provisional sweeps, legal-basis withdrawal, operator accounts, merging and splitting records | `admin` | operator key |
-| Audit log and chain verification | `auditor` | operator key |
+| Calls | Role needed |
+| --- | --- |
+| Verify a credential; read a relationship or a credential's status; submit, check or withdraw an application; self-enrolment; the resident's own access log; assurance profiles and mappings; discovery documents and status lists; the wallet side of OpenID4VCI and OpenID4VP | none |
+| Look a person up by Resident ID (`residencyStatus`, `residentAssurance`); your own operator profile and keys | any operator |
+| Identity verification, issuance, deciding applications, reconcile, refusal review, enrolment capture and referrals, adding residence evidence, recording a delivery, credential offers, VC-API, linking and disputing identifiers, sending and listing arrival notices | `registrar` |
+| Revoke, relationship and credential transitions, unlinking and relinking identifiers, resolving an arrival notice | `revoker` |
+| Consents, legal bases, delivery history, resident listing, statistics, presentation requests and their results | `support` |
+| Erasure, retention and provisional sweeps, deactivating a legal basis, operator accounts, merging and splitting records, the data-protection reports and breach register | `admin` |
+| Audit log and chain verification | `auditor` |
 
-Pass `operatorKey` for a machine caller, or `operatorToken` (the bearer token from an operator
-sign-in) for a person in a console. `adminKey` is the deprecated shared key and works only on
-deployments still configured for it. The named methods choose the right one; on `request`,
-`auth` is `'auto'` (send the configured credential), `'operator'` (require one),
-`'none'`, `{ bearer }` for a one-off token such as the OpenID4VCI access token, or
-`{ headers }` for a one-off header such as `x-ussd-secret`.
+An `admin` may do everything. Pass `operatorKey` for a machine caller, or `operatorToken`
+(the bearer token from an operator sign-in) for a person in a console. `adminKey` is the
+deprecated shared key and works only on deployments still configured for it. The named
+methods choose the right credential; on `request`, `auth` is `'auto'` (send the configured
+credential), `'operator'` (require one), `'none'`, `{ bearer }` for a one-off token such as
+the OpenID4VCI access token, or `{ headers }` for a one-off header such as `x-ussd-secret`.
 
 ## Every operation
 
@@ -171,6 +358,9 @@ The named methods cover the integrator-facing surface:
 | Health | `live`, `ready` |
 | Identity | `identityChallenge`, `verifyIdentity` |
 | Residency | `countries`, `issueResidency`, `residencyStatus`, `verifyCredential`, `revokeResidency`, `eraseResidency`, `retentionSweep`, `provisionalSweep`, `reconcile` |
+| Enrolment applications ([ADR-0021](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0021-a-resident-applies-an-officer-decides.md)) | `submitApplication`, `applicationStatus`, `withdrawApplication`, `applications`, `findApplication`, `application`, `reviewApplication`, `requestApplicationEvidence`, `approveApplication`, `rejectApplication` |
+| Self-enrolment ([ADR-0019](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)) | `startSelfEnrolment`, `completeSelfEnrolment` |
+| Enrolment capture, evidence and referrals | `capture`, `updateCapture`, `removePortrait`, `idDocument`, `addResidenceEvidence`, `referApplicant` |
 | Relationship and credential lifecycle ([ADR-0007](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0007-residency-status-is-lifecycle.md)) | `relationship`, `transitionRelationship`, `credential`, `transitionCredential`, `recordCredentialDelivery`, `credentialDeliveries`, `refusal`, `reviewRefusal` |
 | Identity links ([ADR-0014](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0014-identity-links-are-a-record-not-a-column.md)) | `identityLinks`, `linkIdentity`, `identityLink`, `disputeIdentityLink`, `resolveIdentityLinkDispute`, `unlinkIdentity`, `relinkIdentity`, `mergeResidents`, `merge`, `splitMerge` |
 | Federation: arrival notices ([ADR-0018](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0018-arrival-notices-under-a-declared-exclusivity-rule.md)) | `receiveArrivalNotice`, `sendArrivalNotice`, `arrivalNotices`, `arrivalNotice`, `resolveArrivalNotice`, `sweepArrivalNotices` |
@@ -186,10 +376,10 @@ The named methods cover the integrator-facing surface:
 | W3C VC-API | `vcIssue`, `vcVerify`, `vpVerify` |
 | Discovery and trust | `didDocument`, `didDocumentFor`, `statusList`, `oidcDiscovery` |
 
-`request` reaches every operation in the server's OpenAPI description, including the ones with
-no named method (the browser-driven OIDC login interaction, WebAuthn registration, the upstream
-enrolment callback). The path is a string literal from the description; its parameters, body
-and response are typed:
+`request` reaches every operation in the server's OpenAPI description, including the ones
+with no named method (the browser-driven OIDC login interaction, WebAuthn registration, the
+upstream enrolment callback). The path is a string literal from the description; its
+parameters, body and response are typed:
 
 ```ts
 const credential = await jurisdiction.request('get', '/residency/{residentId}/credential', {
@@ -205,18 +395,23 @@ const page = await jurisdiction.request('get', '/admin/residents', {
 `paths` and `components` are exported, so any request or response type can be named:
 
 ```ts
-import type { components } from '@openresidency/sdk';
+import type { components, IssueRequest, IssueResult } from '@openresidency/sdk';
+
 type Relationship = components['schemas']['RelationshipStatus'];
+type Evidence = NonNullable<IssueRequest['residenceEvidence']>[number];
+type Outcome = IssueResult['status'];
 ```
 
 ## Trust the package
 
 Every version after 0.1.0 is built and published by the repository's release workflow through
 npm trusted publishing. The registry page names the commit and workflow run that produced the
-tarball, and `npm audit signatures` verifies the attestation locally. The client's types are
-generated from the server's OpenAPI description, and the repository's CI fails if that
-description misses a route the server declares or if the generated types are stale, so what
-the client can call is what the server serves.
+tarball, and `npm audit signatures` verifies the attestation locally.
+
+The client's types are generated from the server's OpenAPI description, and the repository's
+CI fails if that description misses a route the server declares or if the generated types are
+stale. Every TypeScript example on this page is compiled against the client in the same CI
+run, so an example cannot show a call the client does not have.
 
 ## Project
 
