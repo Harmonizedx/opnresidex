@@ -18,6 +18,9 @@
  *
  *   <!-- example-given: declare const presentedJwt: string; -->
  *
+ * It also checks that the method reference in docs/SDK.md lists every method the client has,
+ * and no method it does not.
+ *
  * Usage: node scripts/check-doc-examples.cjs
  */
 const fs = require('node:fs');
@@ -27,6 +30,8 @@ const ts = require('typescript');
 const ROOT = path.join(__dirname, '..');
 const FILES = ['sdk/README.md', 'docs/SDK.md', 'docs/FIRST-RESIDENCY.md'];
 const OUT = path.join(ROOT, 'dist-core', 'doc-examples');
+/** Where the client's methods are listed by area. */
+const METHOD_REFERENCE = 'docs/SDK.md';
 
 const PRELUDE_IMPORT = "import { OpenResidencyClient } from '@openresidency/sdk';\n";
 const PRELUDE_CLIENT = 'declare const jurisdiction: OpenResidencyClient;\n';
@@ -105,6 +110,37 @@ function main() {
     problems++;
   }
 
+  // The method reference has to name every method the client has, and only those. It was
+  // eighteen methods short when this check was written, and nobody had noticed.
+  const client = fs.readFileSync(path.join(ROOT, 'sdk', 'src', 'index.ts'), 'utf8');
+  const internal = new Set(['constructor', 'request', 'send', 'headers']);
+  const methods = new Set(
+    [...client.matchAll(/\n  (?:async )?([a-zA-Z0-9]+)(?:<[^>]*>)?\([^)]*\)[^{]*\{/g)]
+      .map((m) => m[1])
+      .filter((name) => !internal.has(name)),
+  );
+  const reference = fs.readFileSync(path.join(ROOT, METHOD_REFERENCE), 'utf8');
+  const start = reference.indexOf('### Methods');
+  const table = start < 0 ? '' : reference.slice(start);
+  const listed = new Set([...table.matchAll(/`([a-zA-Z][a-zA-Z0-9]*)`/g)].map((m) => m[1]));
+  for (const name of methods) {
+    if (!listed.has(name)) {
+      console.log(`  ✗ ${METHOD_REFERENCE}: the client has \`${name}\`, and the method reference does not list it.`);
+      problems++;
+    }
+  }
+  // Only the table's own rows are checked for names the client lacks; the prose after the
+  // table mentions `request`, which is deliberately not a row.
+  const rows = table.split('\n').filter((l) => l.startsWith('|'));
+  for (const row of rows) {
+    for (const m of row.matchAll(/`([a-zA-Z][a-zA-Z0-9]*)`/g)) {
+      if (!methods.has(m[1])) {
+        console.log(`  ✗ ${METHOD_REFERENCE}: lists \`${m[1]}\`, which the client does not have.`);
+        problems++;
+      }
+    }
+  }
+
   const perFile = FILES.map((f) => `${blocks.filter((b) => b.file === f).length} in ${f}`).join(', ');
   if (problems > 0) {
     console.log(`\nFAIL: ${problems} problem(s) in the documentation's TypeScript examples (${perFile}).`);
@@ -115,6 +151,7 @@ function main() {
     process.exit(1);
   }
   console.log(`OK: ${blocks.length} TypeScript examples compile against the SDK (${perFile}).`);
+  console.log(`OK: the method reference in ${METHOD_REFERENCE} lists all ${methods.size} of the client's methods.`);
 }
 
 main();

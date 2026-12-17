@@ -31,7 +31,8 @@ on purpose: renaming them would break every service that already imports them.
 [Which one are you?](#which-one-are-you) ·
 [Outcomes and errors](#outcomes-are-results-not-exceptions) ·
 [Credentials and roles](#credentials-and-roles) ·
-[Every operation](#every-operation)
+[Every operation](#every-operation) ·
+[Method and roles reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#reference)
 
 ## Try it in five minutes
 
@@ -101,8 +102,9 @@ reference.
 - Integrating a service: [`docs/INTEGRATION.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEGRATION.md).
 - Wallets and standards: [`docs/INTEROP.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEROP.md).
 - Design decisions behind each surface are recorded as ADRs in
-  [`docs/adr/`](https://github.com/Harmonizedx/opnresidex/tree/main/docs/adr); the table
-  below links the relevant one per area.
+  [`docs/adr/`](https://github.com/Harmonizedx/opnresidex/tree/main/docs/adr); the
+  [method reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#methods)
+  links the relevant one per area.
 
 The package version is the server release: `@openresidency/sdk@x.y.z` is the client for
 `vx.y.z`. Pin the version of the instance you integrate against. A newer client against an
@@ -411,15 +413,16 @@ try {
 
 ## Credentials and roles
 
-| Calls | Role needed |
-| --- | --- |
-| Verify a credential; read a relationship or a credential's status; submit, check or withdraw an application; self-enrolment; the resident's own access log; assurance profiles and mappings; discovery documents and status lists; the wallet side of OpenID4VCI and OpenID4VP | none |
-| Look a person up by Resident ID (`residencyStatus`, `residentAssurance`); your own operator profile and keys | any operator |
-| Identity verification, issuance, deciding applications, reconcile, refusal review, enrolment capture and referrals, adding residence evidence, recording a delivery, credential offers, VC-API, linking and disputing identifiers, sending and listing arrival notices | `registrar` |
-| Revoke, relationship and credential transitions, unlinking and relinking identifiers, resolving an arrival notice | `revoker` |
-| Consents, legal bases, delivery history, resident listing, statistics, presentation requests and their results | `support` |
-| Erasure, retention and provisional sweeps, deactivating a legal basis, operator accounts, merging and splitting records, the data-protection reports and breach register | `admin` |
-| Audit log and chain verification | `auditor` |
+Three kinds of call, by what they need:
+
+- **No credential:** verifying a credential, reading a relationship, submitting or checking an
+  application, self-enrolment, discovery documents and the wallet protocols.
+- **Any operator credential:** looking a person up by their Resident ID.
+- **A role:** everything a registrar, revoker, support officer, administrator or auditor does.
+  The methods fail with a 403 when the operator's key does not carry the role.
+
+Which role each call needs is in the
+[roles table](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#roles).
 
 An `admin` may do everything. Pass `operatorKey` for a machine caller, or `operatorToken`
 (the bearer token from an operator sign-in) for a person in a console. `adminKey` is the
@@ -430,30 +433,10 @@ the OpenID4VCI access token, or `{ headers }` for a one-off header such as `x-us
 
 ## Every operation
 
-The named methods cover the integrator-facing surface:
-
-| Area | Methods |
-| --- | --- |
-| Health | `live`, `ready` |
-| Identity | `identityChallenge`, `verifyIdentity` |
-| Residency | `countries`, `issueResidency`, `residencyStatus`, `verifyCredential`, `revokeResidency`, `eraseResidency`, `retentionSweep`, `provisionalSweep`, `reconcile` |
-| Enrolment applications ([ADR-0021](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0021-a-resident-applies-an-officer-decides.md)) | `submitApplication`, `applicationStatus`, `withdrawApplication`, `applications`, `findApplication`, `application`, `reviewApplication`, `requestApplicationEvidence`, `approveApplication`, `rejectApplication` |
-| Self-enrolment ([ADR-0019](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)) | `startSelfEnrolment`, `completeSelfEnrolment` |
-| Enrolment capture, evidence and referrals | `capture`, `updateCapture`, `removePortrait`, `idDocument`, `addResidenceEvidence`, `referApplicant` |
-| Relationship and credential lifecycle ([ADR-0007](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0007-residency-status-is-lifecycle.md)) | `relationship`, `transitionRelationship`, `credential`, `transitionCredential`, `recordCredentialDelivery`, `credentialDeliveries`, `refusal`, `reviewRefusal` |
-| Identity links ([ADR-0014](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0014-identity-links-are-a-record-not-a-column.md)) | `identityLinks`, `linkIdentity`, `identityLink`, `disputeIdentityLink`, `resolveIdentityLinkDispute`, `unlinkIdentity`, `relinkIdentity`, `mergeResidents`, `merge`, `splitMerge` |
-| Federation: arrival notices ([ADR-0018](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0018-arrival-notices-under-a-declared-exclusivity-rule.md)) | `receiveArrivalNotice`, `sendArrivalNotice`, `arrivalNotices`, `arrivalNotice`, `resolveArrivalNotice`, `sweepArrivalNotices` |
-| Assurance ([ADR-0008](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0008-assurance-registry-maps-existing-vocabularies.md)) | `assuranceProfiles`, `assuranceMappings`, `resolveAssurance`, `residentAssurance` |
-| Consent and legal bases ([ADR-0009](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0009-legal-basis-registry-closed-vocabulary.md)) | `listConsents`, `grantConsent`, `revokeConsent`, `legalBases`, `legalBasis`, `deactivateLegalBasis` |
-| Operator identity | `operatorLogin`, `me`, `listOperators`, `createOperator`, `disableOperator`, `listKeys`, `createKey`, `rotateKey`, `revokeKey` |
-| Audit and admin | `auditLog`, `verifyAuditChain`, `listResidents`, `stats`, `statistics`, `statisticsCsv` |
-| Data protection (admin) | `recordOfProcessing`, `dpiaFacts`, `breaches`, `recordBreach` |
-| Offline | `qr`, `ussd` |
-| Resident self-service | `accessLogFactors`, `accessLogPresentationStart`, `accessLogPresentation`, `accessLogStart`, `accessLog` |
-| OpenID4VCI (issuing into a wallet) | `credentialIssuerMetadata`, `oauthAuthorizationServerMetadata`, `createCredentialOffer`, `walletToken`, `walletNonce`, `walletCredential` |
-| OpenID4VP (asking a wallet to present) | `createPresentationRequest`, `presentationRequest`, `submitPresentation`, `presentationResult` |
-| W3C VC-API | `vcIssue`, `vcVerify`, `vpVerify` |
-| Discovery and trust | `didDocument`, `didDocumentFor`, `statusList`, `oidcDiscovery` |
+The client has a named method for each integrator-facing operation. They are listed by area
+in the [method reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#methods),
+with the decision record behind each area. CI fails if the client gains a method that list
+does not name.
 
 `request` reaches every operation in the server's OpenAPI description, including the ones
 with no named method (the browser-driven OIDC login interaction, WebAuthn registration, the

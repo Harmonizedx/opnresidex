@@ -51,7 +51,8 @@ changes with the next release.
 **Documentation examples are compiled.** `npm run lint:doc-examples` type-checks every
 TypeScript example in `sdk/README.md`, `docs/SDK.md` and `docs/FIRST-RESIDENCY.md` against the
 client, in CI. An example can no longer show a method the client lacks or leave out a field
-the server requires.
+the server requires. The same check fails if the client gains a method that the method
+reference in `docs/SDK.md` does not list.
 
 **Enrolment capture: local fields, a portrait, a printed ID document and an outside resident
 id (ADR-0005).** Four things a jurisdiction replacing an enrolment-desk system may declare.
