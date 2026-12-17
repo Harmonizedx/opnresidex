@@ -41,7 +41,9 @@ evidence the server requires; listed a guarded lookup as open; handled four of t
 issuance results; and did not mention enrolment applications, self-enrolment or eighteen of
 the client's methods. It is rewritten around who is integrating (a service checking a
 credential, a portal where residents apply, a registrar's console, a wallet), its roles table
-is derived from the server's guards, and `docs/SDK.md` is corrected with it. The npm page
+is derived from the server's guards, and `docs/SDK.md` is corrected with it. It opens with a
+five-minute quickstart against the Demoland config the repository ships, and its quickstart,
+verification, consent and lifecycle examples were run against a live instance. The npm page
 changes with the next release.
 
 ### Added

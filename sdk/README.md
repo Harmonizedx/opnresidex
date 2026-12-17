@@ -27,6 +27,63 @@ console.log(check.valid ? 'A resident here' : `Not accepted: ${check.reason}`);
 package name and the `OpenResidencyClient` and `OpenResidencyError` classes keep the old name
 on purpose: renaming them would break every service that already imports them.
 
+**On this page:** [Try it in five minutes](#try-it-in-five-minutes) ·
+[Which one are you?](#which-one-are-you) ·
+[Outcomes and errors](#outcomes-are-results-not-exceptions) ·
+[Credentials and roles](#credentials-and-roles) ·
+[Every operation](#every-operation)
+
+## Try it in five minutes
+
+You need Node.js 22 and Docker. This runs a real instance on your machine, with the fictional
+jurisdiction the repository ships (Demoland, `ZZ`), whose identity source is a mock: any
+national ID ending in an even digit verifies.
+
+```bash
+git clone https://github.com/Harmonizedx/opnresidex.git && cd opnresidex
+cp .env.example .env
+docker compose up -d db
+npm install && npm run prisma:migrate && npm run start:dev
+```
+
+Then, in a project of your own with the SDK installed:
+
+```ts
+import { OpenResidencyClient } from '@openresidency/sdk';
+
+// A registrar's client. Outside production the shared key from .env is enough.
+const registrar = new OpenResidencyClient({
+  baseUrl: 'http://localhost:3000',
+  adminKey: process.env.ADMIN_API_KEY ?? 'dev-admin-key-change-me',
+});
+
+const issued = await registrar.issueResidency({
+  countryCode: 'ZZ',
+  subnationalUnit: 'DX',
+  identifiers: { nationalId: '12345678902' },
+  residenceEvidence: [
+    { method: 'authority_attestation', adminUnit: 'DX', attesterType: 'ward_officer' },
+  ],
+});
+console.log(issued.status, issued.residentId); // issued DX-XXXX-XXXX-X
+
+if (issued.status !== 'issued' || !issued.credentialJwt) {
+  // Not an error: the answer came back as a status. Run it twice and the second answer is
+  // `exists`, because that person is already registered.
+  throw new Error(`Nothing was issued: ${issued.status} ${issued.reason ?? ''}`);
+}
+
+// Anyone can check the credential. This client has no key at all.
+const anyone = new OpenResidencyClient({ baseUrl: 'http://localhost:3000' });
+const check = await anyone.verifyCredential(issued.credentialJwt);
+console.log(check.valid, check.subject?.residentId); // true DX-XXXX-XXXX-X
+```
+
+Three things to try next, each of which answers with a status and not an exception: run it
+again and get `exists`; change the ID to one ending in an odd digit and get `rejected` with
+`MOCK_NO_MATCH`; remove `residenceEvidence` and see what the jurisdiction's policy makes of
+it. Then pick your section below.
+
 ## What OpnResidex is
 
 Having a national ID is not the same as being able to prove where you live, and public services
@@ -95,20 +152,42 @@ if (!check.valid) {
 
 // A valid credential is not yet a decision. It says how the person was established, and
 // your service decides what it will accept for what it is about to do.
-const subject = check.subject ?? {};
-const strongEnough =
-  subject.foundationalAssurance === 'verified' || subject.foundationalAssurance === 'high';
-const provisional = subject.provisional === true;
+type ResidencyClaims = {
+  residentId: string;
+  subnationalUnit: { country: string; code: string; name: string; level: string };
+  foundationalAssurance: { provider: string; assuranceLevel: 'none' | 'basic' | 'verified' | 'high' };
+  applicantBinding: { method: string };
+  residence?: { assuranceLevel: string; method: string; unit: string };
+  provisional: boolean;
+};
+const claims = check.subject as ResidencyClaims;
 
-if (!strongEnough || provisional) {
+const identityIsStrong = ['verified', 'high'].includes(claims.foundationalAssurance.assuranceLevel);
+const someoneCheckedThePerson = claims.applicantBinding.method !== 'none';
+const livesInThisUnit = claims.subnationalUnit.code === 'KT';
+
+if (!identityIsStrong || !someoneCheckedThePerson || !livesInThisUnit || claims.provisional) {
   // Serve what a lower assurance allows, or send the person to the registrar.
 }
+
+// The credential and the residency are separate records. A suspended or ended residency
+// does not by itself revoke the credential, so ask for the relationship as well when the
+// decision depends on the person still being a resident today.
+const { relationship } = await jurisdiction.relationship(claims.residentId);
+const stillResident = relationship?.status === 'ACTIVE';
 ```
 
-`check.subject` carries the residency claims: `residentId`, `subnationalUnit`,
-`foundationalAssurance` (how strongly the identity was verified), `applicantBinding` (how the
-person was tied to that identity), `proofOfResidence` and `provisional`. Decide on those, not
-on `valid` alone: a credential issued offline and not yet reconciled is valid and provisional.
+`check.subject` carries the residency claims, and the ones a decision rests on are nested:
+
+| Claim | What it tells you |
+| --- | --- |
+| `foundationalAssurance.assuranceLevel` | How strongly the identity was verified: `basic`, `verified` or `high` |
+| `applicantBinding.method` | How the person was tied to that identity. `none` means nobody checked that the applicant owns it |
+| `residence.assuranceLevel`, `residence.method` | How residence was established, for example `RAL2` by `authority_attestation` |
+| `subnationalUnit.code` | The unit they are resident in |
+| `provisional` | `true` for a credential issued offline and not yet reconciled |
+
+Decide on those, not on `valid` alone.
 
 A credential issued by another jurisdiction verifies here too, if that jurisdiction is on this
 instance's trust list. You do not need to know where a credential came from before checking it.
