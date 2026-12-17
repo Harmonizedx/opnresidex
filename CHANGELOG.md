@@ -12,49 +12,34 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
-### Fixed
+## 0.5.0 — 2026-12-17
 
-**The SDK's oldest methods take their types from the server's contract, like the rest.**
-Thirteen named methods, the ones that shipped in 0.1.0, carried request and response types
-written by hand, and those had fallen behind the server:
+Three faults in 0.4.0 are fixed, one in the server and two in the SDK, and five things are
+added, each off unless a jurisdiction turns it on: what an enrolment desk captures beside the
+credential, a referral for a person with no identifier yet, a face match and service entry
+points for self-enrolment, and an officer adding residence evidence after enrolment.
 
-- `issueResidency` accepted no `binding`, `residenceEvidence`, `address` or
-  `referralReference`, so a typed caller could not send what the shipped Nigeria profile
-  requires, and its result had no `pending` status, `reference` or `appealPath`.
-- `grantConsent` accepted no `dataCategories`, `evidenceMethod` or `evidenceReference`, all
-  of which the server requires, so every typed call was refused with a 400.
-- `verifyCredential`, `verifyIdentity`, `residencyStatus`, `listConsents`, `revokeConsent`,
-  `listResidents`, `auditLog`, `verifyAuditChain`, `identityChallenge`, `countries` and
-  `revokeResidency` returned shapes that missed fields the server sends.
+A minor bump because of the additions, and because the SDK's corrected types can stop a
+TypeScript build that relied on the wrong ones.
 
-The requests these methods make are unchanged. Their types are now the generated ones, and the
-exported names (`IssueRequest`, `IssueResult`, `IdentityVerifyRequest`,
-`IdentityVerifyResponse`, `ResidencyStatus`, `CredentialVerifyOutcome`, `ConsentRecord`,
-`AuditEvent`) are kept as names for the generated schemas; `ConsentGrantRequest` is new.
-TypeScript code that relied on a field the server never sent, or omitted one it requires, will
-now fail to compile where it used to fail at run time. The names are type aliases, no longer
-interfaces, so they cannot be extended by declaration merging.
+### Upgrading from 0.4.0
 
-**The SDK's page on npm showed calls that do not work.** `sdk/README.md` issued a residency
-with identifiers only, which the Nigeria profile refuses; granted a consent without the
-evidence the server requires; listed a guarded lookup as open; handled four of the five
-issuance results; and did not mention enrolment applications, self-enrolment or eighteen of
-the client's methods. It is rewritten around who is integrating (a service checking a
-credential, a portal where residents apply, a registrar's console, a wallet), its roles table
-is derived from the server's guards, and `docs/SDK.md` is corrected with it. It opens with a
-five-minute quickstart against the Demoland config the repository ships, and its quickstart,
-verification, consent, lifecycle, presentation-request and credential-offer examples were run
-against a live instance. It is an integration guide and nothing else: the method and roles
-tables are in `docs/SDK.md`, and it does not cite decision records. The npm page changes with
-the next release.
+- **Upgrade if you run 0.4.0.** In that release wallet offers, credential deliveries and the
+  JSON statistics report answer 500. See **Fixed**.
+- **Apply the migrations** (`npx prisma migrate deploy`). Three are added, all additive:
+  `referral_without_foundational_identity`, `enrolment_capture` and `previous_credentials`.
+- **TypeScript users of the SDK: expect compile errors where the old types were wrong.**
+  `issueResidency` and `grantConsent` now require and accept what the server does, and several
+  results gain fields. The requests the SDK sends are unchanged. See **Fixed**.
+- **Pull `ghcr.io/harmonizedx/opnresidex:v0.5.0`.** The image runs Node 22.24.0.
+- **Nothing else changes unless you configure it.** Every addition below is off by default.
+  One has a consequence worth knowing before turning it on: where an officer's added evidence
+  raises a resident's level, the old credential stops verifying, in wallets too, and the
+  resident has to collect the new one.
+- **If you turn on a stored portrait or the printed ID document,** allow a larger request body
+  at your reverse proxy on the two routes that carry a photograph; `docs/DEPLOY.md` says how.
 
 ### Added
-
-**Documentation examples are compiled.** `npm run lint:doc-examples` type-checks every
-TypeScript example in `sdk/README.md`, `docs/SDK.md` and `docs/FIRST-RESIDENCY.md` against the
-client, in CI. An example can no longer show a method the client lacks or leave out a field
-the server requires. The same check fails if the client gains a method that the method
-reference in `docs/SDK.md` does not list.
 
 **Enrolment capture: local fields, a portrait, a printed ID document and an outside resident
 id (ADR-0005).** Four things a jurisdiction replacing an enrolment-desk system may declare.
@@ -171,6 +156,12 @@ Adds one nullable column, `Resident.previousCredentials` (additive migration
 `previous_credentials`), the audit action `residency.evidence.add`, the SDK method
 `addResidenceEvidence`, and `npm run smoke:add-evidence`. This completes ADR-0021.
 
+**Documentation examples are compiled.** `npm run lint:doc-examples` type-checks every
+TypeScript example in `sdk/README.md`, `docs/SDK.md` and `docs/FIRST-RESIDENCY.md` against the
+client, in CI. An example can no longer show a method the client lacks or leave out a field
+the server requires. The same check fails if the client gains a method that the method
+reference in `docs/SDK.md` does not list.
+
 ### Fixed
 
 **Wallet offers, credential deliveries and the statistics report failed in 0.4.0.** Three
@@ -186,6 +177,48 @@ to hand them their database connection, when other stores were added above them 
 file in October. 0.3.0 does not have the fault. The end-to-end suite that runs on every pull
 request now asks the application container about every store it builds and drives one route
 through each of the two, so a store built without its connection fails the build.
+
+**The SDK's oldest methods take their types from the server's contract, like the rest.**
+Thirteen named methods, the ones that shipped in 0.1.0, carried request and response types
+written by hand, and those had fallen behind the server:
+
+- `issueResidency` accepted no `binding`, `residenceEvidence`, `address` or
+  `referralReference`, so a typed caller could not send what the shipped Nigeria profile
+  requires, and its result had no `pending` status, `reference` or `appealPath`.
+- `grantConsent` accepted no `dataCategories`, `evidenceMethod` or `evidenceReference`, all
+  of which the server requires, so every typed call was refused with a 400.
+- `verifyCredential`, `verifyIdentity`, `residencyStatus`, `listConsents`, `revokeConsent`,
+  `listResidents`, `auditLog`, `verifyAuditChain`, `identityChallenge`, `countries` and
+  `revokeResidency` returned shapes that missed fields the server sends.
+
+The requests these methods make are unchanged. Their types are now the generated ones, and the
+exported names (`IssueRequest`, `IssueResult`, `IdentityVerifyRequest`,
+`IdentityVerifyResponse`, `ResidencyStatus`, `CredentialVerifyOutcome`, `ConsentRecord`,
+`AuditEvent`) are kept as names for the generated schemas; `ConsentGrantRequest` is new.
+TypeScript code that relied on a field the server never sent, or omitted one it requires, will
+now fail to compile where it used to fail at run time. The names are type aliases, no longer
+interfaces, so they cannot be extended by declaration merging.
+
+**The SDK's page on npm showed calls that do not work.** `sdk/README.md` issued a residency
+with identifiers only, which the Nigeria profile refuses; granted a consent without the
+evidence the server requires; listed a guarded lookup as open; handled four of the five
+issuance results; and did not mention enrolment applications, self-enrolment or eighteen of
+the client's methods. It is rewritten around who is integrating (a service checking a
+credential, a portal where residents apply, a registrar's console, a wallet), its roles table
+is derived from the server's guards, and `docs/SDK.md` is corrected with it. It opens with a
+five-minute quickstart against the Demoland config the repository ships, and its quickstart,
+verification, consent, lifecycle, presentation-request and credential-offer examples were run
+against a live instance. It is an integration guide and nothing else: the method and roles
+tables are in `docs/SDK.md`, and it does not cite decision records. The npm page changes with
+this release.
+
+### Security
+
+**The runtime image moves to Node 22.24.0.** The image scan reported fourteen advisories
+against the Node binary in the pinned base image (22.23.5), four of them rated high:
+CVE-2026-143941, CVE-2026-143942, CVE-2026-143943 and CVE-2026-143948. Node's security
+release of 7 December 2026 fixes them, and the scan of the new image reports nothing. The
+application's own dependencies were not involved; `npm audit` reports nothing.
 
 ## 0.4.0 — 2026-12-12
 
