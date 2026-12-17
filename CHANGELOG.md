@@ -12,7 +12,49 @@ current verdict for every criterion; where the two disagree, the suite is right.
 
 ## [Unreleased]
 
+### Fixed
+
+**The SDK's oldest methods take their types from the server's contract, like the rest.**
+Thirteen named methods, the ones that shipped in 0.1.0, carried request and response types
+written by hand, and those had fallen behind the server:
+
+- `issueResidency` accepted no `binding`, `residenceEvidence`, `address` or
+  `referralReference`, so a typed caller could not send what the shipped Nigeria profile
+  requires, and its result had no `pending` status, `reference` or `appealPath`.
+- `grantConsent` accepted no `dataCategories`, `evidenceMethod` or `evidenceReference`, all
+  of which the server requires, so every typed call was refused with a 400.
+- `verifyCredential`, `verifyIdentity`, `residencyStatus`, `listConsents`, `revokeConsent`,
+  `listResidents`, `auditLog`, `verifyAuditChain`, `identityChallenge`, `countries` and
+  `revokeResidency` returned shapes that missed fields the server sends.
+
+The requests these methods make are unchanged. Their types are now the generated ones, and the
+exported names (`IssueRequest`, `IssueResult`, `IdentityVerifyRequest`,
+`IdentityVerifyResponse`, `ResidencyStatus`, `CredentialVerifyOutcome`, `ConsentRecord`,
+`AuditEvent`) are kept as names for the generated schemas; `ConsentGrantRequest` is new.
+TypeScript code that relied on a field the server never sent, or omitted one it requires, will
+now fail to compile where it used to fail at run time. The names are type aliases, no longer
+interfaces, so they cannot be extended by declaration merging.
+
+**The SDK's page on npm showed calls that do not work.** `sdk/README.md` issued a residency
+with identifiers only, which the Nigeria profile refuses; granted a consent without the
+evidence the server requires; listed a guarded lookup as open; handled four of the five
+issuance results; and did not mention enrolment applications, self-enrolment or eighteen of
+the client's methods. It is rewritten around who is integrating (a service checking a
+credential, a portal where residents apply, a registrar's console, a wallet), its roles table
+is derived from the server's guards, and `docs/SDK.md` is corrected with it. It opens with a
+five-minute quickstart against the Demoland config the repository ships, and its quickstart,
+verification, consent, lifecycle, presentation-request and credential-offer examples were run
+against a live instance. It is an integration guide and nothing else: the method and roles
+tables are in `docs/SDK.md`, and it does not cite decision records. The npm page changes with
+the next release.
+
 ### Added
+
+**Documentation examples are compiled.** `npm run lint:doc-examples` type-checks every
+TypeScript example in `sdk/README.md`, `docs/SDK.md` and `docs/FIRST-RESIDENCY.md` against the
+client, in CI. An example can no longer show a method the client lacks or leave out a field
+the server requires. The same check fails if the client gains a method that the method
+reference in `docs/SDK.md` does not list.
 
 **Enrolment capture: local fields, a portrait, a printed ID document and an outside resident
 id (ADR-0005).** Four things a jurisdiction replacing an enrolment-desk system may declare.

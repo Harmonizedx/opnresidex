@@ -102,7 +102,7 @@ type RequestArgs<O> = {} extends RequestOptions<O> ? [opts?: RequestOptions<O>] 
 type Schema<K extends keyof components['schemas']> = components['schemas'][K];
 
 // ---------------------------------------------------------------------------------------
-// Client options and the stable, hand-written types the 0.1.0 methods return
+// Client options, and names for the shapes the first named methods use
 // ---------------------------------------------------------------------------------------
 
 export type AssuranceLevel = 'none' | 'basic' | 'verified' | 'high';
@@ -133,89 +133,31 @@ export interface ClientOptions {
   fetch?: typeof fetch;
 }
 
-export interface IdentityVerifyRequest {
-  countryCode: string;
-  identifiers: Record<string, string>;
-  challengeRef?: string;
-  purpose?: string;
-}
+/**
+ * Names for the request and response shapes the first named methods use.
+ *
+ * These were written by hand for 0.1.0 and then stood still while the server moved: an
+ * issuance request with no `binding` or `residenceEvidence`, an issuance result with no
+ * `pending` status, a consent grant without the evidence fields the server requires. Each
+ * compiled, and each described a call the server would refuse or an answer it could not give.
+ *
+ * They are now the generated schemas under their old names, so they cannot fall behind
+ * again: `npm run sdk:generate` rewrites them from `docs/openapi.yaml`, and CI fails when
+ * that file is stale.
+ */
+type Schemas = components['schemas'];
+export type IdentityVerifyRequest = Schemas['IdentityVerifyRequest'];
+export type IdentityVerifyResponse = Schemas['IdentityVerifyResponse'];
+export type IssueRequest = Schemas['IssueRequest'];
+export type IssueResult = Schemas['IssueResult'];
+export type ResidencyStatus = Schemas['ResidencyStatus'];
+export type CredentialVerifyOutcome = Schemas['CredentialVerifyOutcome'];
+export type ConsentGrantRequest = Schemas['ConsentGrantRequest'];
+export type ConsentRecord = Schemas['ConsentRecord'];
+export type AuditEvent = Schemas['AuditEvent'];
 
-export interface IdentityVerifyResponse {
-  verified: boolean;
-  assuranceLevel?: AssuranceLevel;
-  subjectRef?: string;
-  attributes?: Record<string, unknown>;
-  pendingChallenge?: boolean;
-  challengeRef?: string;
-  channel?: string;
-  reason?: string;
-}
-
-export interface IssueRequest {
-  countryCode: string;
-  subnationalUnit: string;
-  identifiers: Record<string, string>;
-  holderId?: string;
-  challengeRef?: string;
-  proofOfResidence?: string;
-  /**
-   * Applicant phone in E.164, for one-time-code delivery. What is retained depends on the
-   * deployment's `contactDirectory.mode`; it never reaches the credential or the audit log.
-   */
-  phone?: string;
-  offline?: boolean;
-}
-
-export interface IssueResult {
-  status: 'issued' | 'exists' | 'challenge' | 'rejected';
-  residentId?: string;
-  credentialJwt?: string;
-  reason?: string;
-  challenge?: { type: string; channel: string; challengeRef: string };
-}
-
-export interface ResidencyStatus {
-  residentId: string;
-  countryCode: string;
-  subnationalUnit: string;
-  assuranceLevel: string;
-  provisional: boolean;
-  createdAt: string;
-}
-
-export interface CredentialVerifyOutcome {
-  valid: boolean;
-  reason?: string;
-  checkedRevocation?: boolean;
-  subject?: Record<string, unknown>;
-}
-
-export interface ConsentRecord {
-  id: string;
-  residentId: string;
-  relyingParty: string;
-  purpose: string;
-  scopes: string[];
-  status: 'active' | 'revoked' | 'expired';
-  grantedAt: string;
-  expiresAt?: string;
-  revokedAt?: string;
-  receiptId: string;
-}
-
-export interface AuditEvent {
-  seq: number;
-  id: string;
-  timestamp: string;
-  action: string;
-  actor: string;
-  target?: string;
-  countryCode?: string;
-  outcome: 'success' | 'failure';
-  metadata?: Record<string, unknown>;
-  prevHash: string;
-  hash: string;
-}
+/** The success body of an operation, as the contract states it. */
+type Result<M extends HttpMethod, P extends PathsFor<M>> = Promise<ResponseBody<Operation<M, P>>>;
 
 export class OpenResidencyError extends Error {
   constructor(
@@ -287,11 +229,11 @@ export class OpenResidencyClient {
     return this.send('post', '/identity/challenge', {
       body: { countryCode, identifiers },
       auth: 'operator',
-    }) as Promise<{ challengeRequired: boolean; challengeRef?: string; channel?: string }>;
+    }) as Result<'post', '/identity/challenge'>;
   }
   /** Operator action: needs the `registrar` role. */
   verifyIdentity(req: IdentityVerifyRequest) {
-    return this.send('post', '/identity/verify', { body: req, auth: 'operator' }) as Promise<IdentityVerifyResponse>;
+    return this.send('post', '/identity/verify', { body: req, auth: 'operator' }) as Result<'post', '/identity/verify'>;
   }
 
   // ---- self-enrolment ----
@@ -377,21 +319,19 @@ export class OpenResidencyClient {
 
   // ---- residency ----
   countries() {
-    return this.send('get', '/residency/countries', { auth: 'none' }) as Promise<
-      Array<{ countryCode: string; countryName: string; provider: string; inputs: unknown[] }>
-    >;
+    return this.send('get', '/residency/countries', { auth: 'none' }) as Result<'get', '/residency/countries'>;
   }
   /** Operator action: needs the `registrar` role. */
   issueResidency(req: IssueRequest) {
-    return this.send('post', '/residency/issue', { body: req, auth: 'operator' }) as Promise<IssueResult>;
+    return this.send('post', '/residency/issue', { body: req, auth: 'operator' }) as Result<'post', '/residency/issue'>;
   }
   residencyStatus(residentId: string) {
-    return this.send('get', '/residency/{residentId}', { path: { residentId } }) as Promise<ResidencyStatus>;
+    return this.send('get', '/residency/{residentId}', { path: { residentId } }) as Result<'get', '/residency/{residentId}'>;
   }
   verifyCredential(credential: string, offline = false) {
     return this.send('post', '/residency/verify', {
       body: { credential, offline },
-    }) as Promise<CredentialVerifyOutcome>;
+    }) as Result<'post', '/residency/verify'>;
   }
   /** Operator action: needs the `revoker` role. */
   revokeResidency(residentId: string) {
@@ -399,7 +339,7 @@ export class OpenResidencyClient {
       path: { residentId },
       body: {},
       auth: 'operator',
-    }) as Promise<{ revoked: boolean }>;
+    }) as Result<'post', '/residency/revoke/{residentId}'>;
   }
   /** Operator action: needs the `admin` role. Revokes first, then destroys personal data. */
   eraseResidency(residentId: string, body?: RequestBody<Operation<'post', '/residency/{residentId}/erase'>>) {
@@ -647,25 +587,16 @@ export class OpenResidencyClient {
     return this.send('get', '/consent/resident/{residentId}', {
       path: { residentId },
       auth: 'operator',
-    }) as Promise<{ residentId: string; consents: ConsentRecord[] }>;
+    }) as Result<'get', '/consent/resident/{residentId}'>;
   }
-  grantConsent(req: {
-    residentId: string;
-    relyingParty: string;
-    purpose: string;
-    scopes: string[];
-    relyingPartyName?: string;
-    validityDays?: number;
-  }) {
-    return this.send('post', '/consent/grant', { body: req, auth: 'operator' }) as Promise<{
-      consent: ConsentRecord;
-      receipt: string;
-    }>;
+  grantConsent(req: ConsentGrantRequest) {
+    return this.send('post', '/consent/grant', { body: req, auth: 'operator' }) as Result<'post', '/consent/grant'>;
   }
   revokeConsent(id: string) {
-    return this.send('post', '/consent/{id}/revoke', { path: { id }, body: {}, auth: 'operator' }) as Promise<{
-      consent: ConsentRecord;
-    }>;
+    return this.send('post', '/consent/{id}/revoke', { path: { id }, body: {}, auth: 'operator' }) as Result<
+      'post',
+      '/consent/{id}/revoke'
+    >;
   }
   legalBases() {
     return this.request('get', '/consent/legal-bases');
@@ -718,23 +649,16 @@ export class OpenResidencyClient {
 
   // ---- audit and admin (operator-authenticated) ----
   listResidents(params: { countryCode?: string; limit?: number; offset?: number } = {}) {
-    return this.send('get', '/admin/residents', { query: params, auth: 'operator' }) as Promise<{
-      total: number;
-      residents: ResidencyStatus[];
-    }>;
+    return this.send('get', '/admin/residents', { query: params, auth: 'operator' }) as Result<
+      'get',
+      '/admin/residents'
+    >;
   }
   auditLog(params: { limit?: number; offset?: number; target?: string } = {}) {
-    return this.send('get', '/audit', { query: params, auth: 'operator' }) as Promise<{
-      count: number;
-      events: AuditEvent[];
-    }>;
+    return this.send('get', '/audit', { query: params, auth: 'operator' }) as Result<'get', '/audit'>;
   }
   verifyAuditChain() {
-    return this.send('get', '/audit/verify', { auth: 'operator' }) as Promise<{
-      ok: boolean;
-      length: number;
-      brokenAtSeq?: number;
-    }>;
+    return this.send('get', '/audit/verify', { auth: 'operator' }) as Result<'get', '/audit/verify'>;
   }
   /** Counts by country. */
   stats() {
