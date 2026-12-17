@@ -1,6 +1,6 @@
 {
   "name": "@openresidency/sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Typed client for the OpnResidex API: every operation in the server's OpenAPI description, with helpers for identity verification, residency, consent and SSO.",
   "license": "Apache-2.0",
   "author": "OpnResidex Admin <eng@harmonizedx.com>",

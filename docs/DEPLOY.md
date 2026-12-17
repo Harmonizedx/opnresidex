@@ -29,7 +29,7 @@ under `ghcr.io/harmonizedx/open-residency`. v0.4.0 and every later one
 is published to `ghcr.io/harmonizedx/opnresidex`.
 
 ```bash
-docker pull ghcr.io/harmonizedx/opnresidex:v0.4.0
+docker pull ghcr.io/harmonizedx/opnresidex:v0.5.0
 ```
 
 To build locally instead:
@@ -91,7 +91,7 @@ helm install openres deploy/helm/openresidency \
 To reference an existing secret instead of chart-managed values, set
 `secrets.existingSecret=<name>`.
 
-The image defaults to the chart's `appVersion` (`v0.4.0` → `ghcr.io/harmonizedx/opnresidex:v0.4.0`).
+The image defaults to the chart's `appVersion` (`v0.5.0` → `ghcr.io/harmonizedx/opnresidex:v0.5.0`).
 Set `image.tag` to run a different release, or `image.digest=sha256:…` to pin the exact bytes
 named on the release page — a digest wins over a tag when both are set.
 
