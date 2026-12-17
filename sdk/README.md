@@ -28,6 +28,7 @@ package name and the `OpenResidencyClient` and `OpenResidencyError` classes keep
 on purpose: renaming them would break every service that already imports them.
 
 **On this page:** [Try it in five minutes](#try-it-in-five-minutes) ·
+[What you need](#what-you-are-integrating-with) ·
 [Which one are you?](#which-one-are-you) ·
 [Outcomes and errors](#outcomes-are-results-not-exceptions) ·
 [Credentials and roles](#credentials-and-roles) ·
@@ -85,51 +86,23 @@ again and get `exists`; change the ID to one ending in an odd digit and get `rej
 `MOCK_NO_MATCH`; remove `residenceEvidence` and see what the jurisdiction's policy makes of
 it. Then pick your section below.
 
-## What OpnResidex is
+## What you are integrating with
 
-Having a national ID is not the same as being able to prove where you live, and public services
-are delivered where you live. OpnResidex is open-source trust infrastructure a jurisdiction
-runs so that its residents can: it verifies a person against the national ID, gives them a W3C
-Verifiable Credential that proves their relationship with the jurisdiction, and lets every
-service (health, education, tax, social protection) rely on that proof, online, offline, or
-over USSD. Each jurisdiction runs its own instance and holds only its own relationships; a
-credential from one is recognised by any other that trusts it. The national ID number never
-leaves the jurisdiction's server; what a service receives is the credential and a tokenized
-reference.
+An OpnResidex instance is the residency register one state, province or county runs. It
+verifies a person against the national ID, issues them a W3C Verifiable Credential proving
+they are resident there, and lets services rely on that proof. Each jurisdiction runs its own
+instance, so you integrate with one instance per jurisdiction, at the base URL it gives you.
 
-- API reference: [`docs/API.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/API.md)
-  and the OpenAPI 3.1 description every instance serves at `/openapi.yaml` and `/docs`.
-- Integrating a service: [`docs/INTEGRATION.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEGRATION.md).
-- Wallets and standards: [`docs/INTEROP.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEROP.md).
-- Design decisions behind each surface are recorded as ADRs in
-  [`docs/adr/`](https://github.com/Harmonizedx/opnresidex/tree/main/docs/adr); the
-  [method reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#methods)
-  links the relevant one per area.
+To integrate you need two things from the jurisdiction:
+
+- **Its base URL**, for example `https://id.katsina.gov.ng`.
+- **An operator key** (`ork_…`), only if you will do operator work such as issuing or deciding
+  applications. Checking credentials and submitting applications need none.
 
 The package version is the server release: `@openresidency/sdk@x.y.z` is the client for
-`vx.y.z`. Pin the version of the instance you integrate against. A newer client against an
-older server will find some paths missing.
-
-## What has to be running first
-
-This package talks to an instance; it does not create one. An instance needs a database, a
-source of identity truth, an issuer signing key, and an operator credential. None of those
-has to be a national system to start:
-
-- **No national ID API?** The `DATASET_FILE` source verifies against the extract the identity
-  authority hands over, as CSV, JSON or YAML. A file match proves a record exists, not that the
-  applicant owns it, so the operator binds the person at the desk and the credential says
-  `basic`.
-- **No HSM or KMS?** `npm run keys:issuer` in the repository generates the signing key for the
-  `env` backend, held in an environment variable. The application warns at every start that
-  the key is resident in the process, which is the reminder to move it later.
-- **No operator directory?** Outside production the shared admin key from `.env` issues, and
-  audits to one anonymous actor. Per-operator keys come from `POST /operator/keys` when you
-  are ready, and production refuses to start until the operator sign-in mode is stated.
-
-Every step, run as written against a real database:
-[docs/FIRST-RESIDENCY.md](https://github.com/Harmonizedx/opnresidex/blob/main/docs/FIRST-RESIDENCY.md).
-Operating it beyond a pilot: [docs/DEPLOY.md](https://github.com/Harmonizedx/opnresidex/blob/main/docs/DEPLOY.md).
+`vx.y.z`. Install the version of the instance you integrate against; a newer client against
+an older server will find some paths missing. `GET /health/ready` and the OpenAPI description
+the instance serves at `/openapi.yaml` tell you what it runs.
 
 ## Which one are you?
 
@@ -207,7 +180,7 @@ caller whether someone is registered and where. Verify the credential the person
 A state's citizen portal, a mobile app, a kiosk. These calls carry no credential at all. Both
 are off unless the jurisdiction enables them, and answer `404` where it has not.
 
-**An application an officer decides** ([ADR-0021](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0021-a-resident-applies-an-officer-decides.md)).
+**An application an officer decides.**
 The resident says who they are and where they live, and gets a reference. Nothing is asked of
 the identity source yet, and nothing is issued: an officer does that.
 
@@ -228,8 +201,7 @@ const { status } = await jurisdiction.applicationStatus('NG', reference);
 // SUBMITTED, UNDER_REVIEW, EVIDENCE_PENDING, APPROVED, REJECTED, WITHDRAWN or EXPIRED
 ```
 
-**Self-enrolment** ([ADR-0019](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0019-self-enrolment-is-a-channel-that-contributes-no-evidence.md)),
-where the identity source can authenticate the owner of the identifier itself. It is two
+**Self-enrolment**, where the identity source can authenticate the owner of the identifier itself. It is two
 steps: start, which makes the source challenge the person, and complete, which carries the
 proof back.
 
@@ -348,9 +320,8 @@ switch (issued.status) {
 }
 ```
 
-**After enrolment.** The relationship has a lifecycle ([ADR-0007](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0007-residency-status-is-lifecycle.md)),
-and a sector reads a record only under a consent or another legal basis
-([ADR-0009](https://github.com/Harmonizedx/opnresidex/blob/main/docs/adr/0009-legal-basis-registry-closed-vocabulary.md)).
+**After enrolment.** The residency has a lifecycle (active, suspended, ended), and a sector
+service reads a person's record only under a recorded consent.
 
 <!-- example-given: declare const residentId: string; -->
 ```ts
@@ -374,14 +345,54 @@ const { consent, receipt } = await jurisdiction.grantConsent({
 // `receipt` is a signed JWT the resident keeps; `consent.id` is what revokeConsent takes.
 ```
 
-### A wallet, or a service that talks to wallets
+### A service that asks a wallet to prove residency
 
-The instance is an OpenID for Verifiable Credential Issuance (OpenID4VCI) issuer and an
-OpenID for Verifiable Presentations (OpenID4VP) verifier. The methods are named after the
-protocol steps: `credentialIssuerMetadata`, `createCredentialOffer`, `walletToken`,
-`walletCredential`; `createPresentationRequest`, `submitPresentation`, `presentationResult`.
-The W3C VC-API issuer and verifier interfaces are `vcIssue`, `vcVerify` and `vpVerify`.
-Which dialects and proof types are accepted is in
+Use this when the person holds their credential in a wallet app and you want them to present
+it, on a web page or at a counter. Your service creates a request, shows it as a QR code or a
+link, and polls for the answer. Creating a request needs the `support` role.
+
+```ts
+const request = await jurisdiction.createPresentationRequest({
+  purpose: 'Confirm residency for clinic registration',
+  reference: 'visit-48213', // your own correlation id, returned with the result
+});
+
+// Show request.requestUri (an openid4vp:// link) to the person as a QR code or a deep
+// link. Their wallet opens it, asks them to agree, and sends the presentation to the instance.
+
+let result = await jurisdiction.presentationResult(request.requestId ?? '');
+while (result.status === 'pending') {
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  result = await jurisdiction.presentationResult(request.requestId ?? '');
+}
+
+if (result.status === 'fulfilled' && result.outcome?.valid) {
+  // The wallet proved it holds the key the credential is bound to.
+  const { residentId, subnationalUnit, provisional } = result.outcome.claims ?? {};
+} else {
+  // 'failed', or presented but not valid: result.outcome?.reason says why.
+}
+```
+
+A request expires (`request.expiresAt`); stop polling then and create a new one.
+
+### Putting a credential into a wallet
+
+After a residency is issued, a registrar's console can offer the credential to the person's
+wallet. The offer is a QR code or link the wallet redeems once. Needs the `registrar` role.
+
+<!-- example-given: declare const residentId: string; -->
+```ts
+const offer = await jurisdiction.createCredentialOffer({ residentId });
+
+// Show offer.offerUri to the person as a QR code. Their wallet scans it and collects the
+// credential. If offer.txCode is set, give that code to the person separately: the wallet
+// asks for it before it redeems the offer.
+console.log(offer.offerUri, offer.txCode, offer.expiresAt);
+```
+
+The wallet side of both protocols (OpenID4VCI and OpenID4VP) is implemented by the wallet,
+not by your service. Which wallets and protocol versions are accepted is in
 [`docs/INTEROP.md`](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEROP.md).
 
 ## Outcomes are results, not exceptions
@@ -434,9 +445,7 @@ the OpenID4VCI access token, or `{ headers }` for a one-off header such as `x-us
 ## Every operation
 
 The client has a named method for each integrator-facing operation. They are listed by area
-in the [method reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#methods),
-with the decision record behind each area. CI fails if the client gains a method that list
-does not name.
+in the [method reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#methods).
 
 `request` reaches every operation in the server's OpenAPI description, including the ones
 with no named method (the browser-driven OIDC login interaction, WebAuthn registration, the
@@ -464,20 +473,27 @@ type Evidence = NonNullable<IssueRequest['residenceEvidence']>[number];
 type Outcome = IssueResult['status'];
 ```
 
-## Trust the package
+## More documentation
+
+- [Integration guide](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEGRATION.md):
+  "Sign in with the State" over OpenID Connect, credential presentation, and server-to-server
+  checks, end to end.
+- [API reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/API.md), and the
+  OpenAPI 3.1 description every instance serves at `/openapi.yaml` and `/docs`.
+- [Method and roles reference](https://github.com/Harmonizedx/opnresidex/blob/main/docs/SDK.md#reference).
+- [Wallets and protocol versions](https://github.com/Harmonizedx/opnresidex/blob/main/docs/INTEROP.md).
+- [Running an instance yourself](https://github.com/Harmonizedx/opnresidex/blob/main/docs/FIRST-RESIDENCY.md),
+  from a register extract, with no national ID API.
+
+## Package integrity
 
 Every version after 0.1.0 is built and published by the repository's release workflow through
-npm trusted publishing. The registry page names the commit and workflow run that produced the
-tarball, and `npm audit signatures` verifies the attestation locally.
+npm trusted publishing. `npm audit signatures` verifies the provenance attestation locally.
+The client's types are generated from the server's OpenAPI description, and every TypeScript
+example on this page is compiled against the client in CI.
 
-The client's types are generated from the server's OpenAPI description, and the repository's
-CI fails if that description misses a route the server declares or if the generated types are
-stale. Every TypeScript example on this page is compiled against the client in the same CI
-run, so an example cannot show a call the client does not have.
+## Support
 
-## Project
-
-- Licence: Apache-2.0.
+- Questions and bugs: [GitHub issues](https://github.com/Harmonizedx/opnresidex/issues).
 - Security reports: privately, per [`SECURITY.md`](https://github.com/Harmonizedx/opnresidex/blob/main/SECURITY.md). Please do not open a public issue for a vulnerability.
-- Contributing and code of conduct: [`CONTRIBUTING.md`](https://github.com/Harmonizedx/opnresidex/blob/main/CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](https://github.com/Harmonizedx/opnresidex/blob/main/CODE_OF_CONDUCT.md).
-- Governance: [`GOVERNANCE.md`](https://github.com/Harmonizedx/opnresidex/blob/main/GOVERNANCE.md).
+- Licence: Apache-2.0.

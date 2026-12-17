@@ -43,8 +43,10 @@ the client's methods. It is rewritten around who is integrating (a service check
 credential, a portal where residents apply, a registrar's console, a wallet), its roles table
 is derived from the server's guards, and `docs/SDK.md` is corrected with it. It opens with a
 five-minute quickstart against the Demoland config the repository ships, and its quickstart,
-verification, consent and lifecycle examples were run against a live instance. The npm page
-changes with the next release.
+verification, consent, lifecycle, presentation-request and credential-offer examples were run
+against a live instance. It is an integration guide and nothing else: the method and roles
+tables are in `docs/SDK.md`, and it does not cite decision records. The npm page changes with
+the next release.
 
 ### Added
 
